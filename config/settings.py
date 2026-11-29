@@ -96,9 +96,10 @@ DEFAULT_PROFILE_SETTINGS: Dict[str, Any] = {
 # EC floor rule: the AORUS 15P YD stalls below raw duty 57 (= 25 %), and
 # percent_to_raw maps every 1-24 % request onto that same 25 % duty, so curve
 # points between 0 and 25 are fiction - author every point as 0 or >= 30.
-# Whistle sweep 2026-11-18: park at 30 % (raw 69) - beat-free, stable; and
-# keep a 0-plateau up to ~2 degC below the spin-onset knee so idle temps map
-# to fan-off instead of lingering in the raw 57-62 beat zone.
+# Whistle sweep 2026-11-18: park at 30 % (raw 69) - beat-free, stable. The
+# Tuned tables keep a 0-plateau up to ~2 degC below the spin-onset knee so
+# idle temps map to fan-off instead of lingering in the raw 57-62 beat zone;
+# Silent is never off (see SILENT_CPU_FAN_TABLE).
 AC_CPU_FAN_TABLE: List[List[int]] = [
     [50, 0], [55, 0], [60, 0], [65, 0], [68, 30], [72, 35],
     [74, 45], [76, 60], [78, 75], [80, 85], [82, 88], [84, 90], [88, 95], [95, 95],
@@ -110,12 +111,16 @@ BATT_CPU_FAN_TABLE: List[List[int]] = [
     [50, 0], [58, 0], [60, 30], [63, 35], [66, 45], [70, 55], [73, 65],
     [75, 70], [77, 75], [80, 80], [83, 85], [86, 90], [90, 95], [95, 95],
 ]
-# Noise-first: the beat-free 30 % park (raw 69) as a flat plateau through the
-# ordinary desktop band, then gentle rises; sits on the thermal-guard floors
+# Noise-first: never off (2026-11-29). Behind a 0-plateau the fans flipped
+# 0 <-> 30 % constantly at desktop use: bursts cross the spin-onset knee
+# every few seconds and each crossing is a start surge. The beat-free 30 %
+# park (raw 69) now holds from cold - below ~70 degC the fans sit still and
+# ignore bursts, then gentle rises; sits on the thermal-guard floors
 # (80->40, 85->60, 90->80). GPU table is the shared AC table (deep-copied per
-# profile by _default_profile, so no aliasing).
+# profile by _default_profile, so no aliasing); in split mode twin_wake holds
+# the GPU fan at the 25 % floor whenever this curve spins, i.e. always.
 SILENT_CPU_FAN_TABLE: List[List[int]] = [
-    [50, 0], [58, 0], [60, 30], [70, 30], [80, 44], [85, 60], [90, 80], [95, 100],
+    [50, 30], [70, 30], [80, 44], [85, 60], [90, 80], [95, 100],
 ]
 
 
