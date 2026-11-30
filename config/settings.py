@@ -331,6 +331,20 @@ COMMAND_RELOAD_ONLY: int = 3
 COMMAND_CLI_ACTION: int = 4
 
 # ==============================================================================
+# 磁盘健康监控 (core/ssd_health.py)
+# ==============================================================================
+# Health transitions are gradual (months), so the sampler runs on a slow
+# timer: once at startup, then daily. Never fold this into the EC control
+# cycle - enumerating the storage namespace is a COM round-trip with a
+# visible cold start and shares nothing with the thermal path.
+SSD_HEALTH_POLL_INTERVAL_S: float = 24 * 60 * 60
+# The hero row must not reflow when the first (asynchronous) reading lands,
+# so the card reserves this many drive lines from construction. Sized for the
+# reference machine's two internal NVMe drives; a third drive grows the card
+# by one line.
+SSD_CARD_RESERVED_ROWS: int = 2
+
+# ==============================================================================
 # 杂项
 # ==============================================================================
 TOOLTIP_DELAY_MS: int = 500

@@ -237,6 +237,10 @@ DEFAULT_ENGLISH_TRANSLATIONS: Dict[str, str] = {
     # Curve canvas interactions
     "canvas_hint": "Drag a point to move it · double-click the plot to add · right-click a point for actions",
     "canvas_delete_point": "Delete point",
+
+    # Drive health card (core/ssd_health.py)
+    "stat_ssd_caption": "Drives",
+    "ssd_health_tooltip": "Drive health from Windows (HealthStatus) plus NVMe wear and temperature when Gigahelm runs elevated. Threshold-based, not trend-based: a controller or firmware that dies suddenly gives no SMART warning, so backups remain the real protection.",
 }
 
 # --- 默认中文翻译 ---
@@ -461,6 +465,10 @@ DEFAULT_CHINESE_TRANSLATIONS: Dict[str, str] = {
     # 曲线图交互
     "canvas_hint": "拖动点可移动 · 双击图表添加点 · 右键点可选择操作",
     "canvas_delete_point": "删除该点",
+
+    # 磁盘健康卡片 (core/ssd_health.py)
+    "stat_ssd_caption": "硬盘",
+    "ssd_health_tooltip": "来自 Windows 的磁盘健康状态（HealthStatus）；Gigahelm 以管理员权限运行时另显示 NVMe 磨损与温度。该检测基于阈值而非趋势：控制器或固件突然失效不会有 SMART 预警，备份仍是根本保障。",
 }
 
 # ==============================================================================

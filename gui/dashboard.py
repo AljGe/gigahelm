@@ -2,7 +2,7 @@
 """
 Dashboard: the entire single-page interface below the title bar.
 
-Composition only - four live stat cards over a control column plus the curve
+Composition only - the live stat cards over a control column plus the curve
 card, with a footer holding the version and the start-with-Windows switch.
 All values are pushed in from `AppState`; no business logic lives here.
 """
@@ -16,6 +16,7 @@ from .stat_card import StatCard
 from .FanControlPanel import FanControlPanel
 from .BatteryControlPanel import BatteryControlPanel
 from .curve_card import CurveCard
+from .ssd_card import SsdCard
 from .theme import ThemeManager
 from .tooltip_manager import tooltip_manager
 from core.state import AppState
@@ -73,6 +74,10 @@ class Dashboard(QWidget):
         self.battery_card = StatCard("stat_battery_caption", self)
         for card in (self.cpu_card, self.gpu_card, self.fan_card, self.battery_card):
             hero.addWidget(card, 1)
+        # Wider than its siblings: a drive line carries a long model name plus
+        # three values, and an elided-away wear/temperature would defeat it.
+        self.ssd_card = SsdCard(self)
+        hero.addWidget(self.ssd_card, 2)
         layout.addLayout(hero)
 
         main_row = QHBoxLayout()
@@ -141,7 +146,8 @@ class Dashboard(QWidget):
 
     def _apply_theme_to_cards(self) -> None:
         palette = self.theme.palette()
-        for card in (self.cpu_card, self.gpu_card, self.fan_card, self.battery_card):
+        for card in (self.cpu_card, self.gpu_card, self.fan_card, self.battery_card,
+                     self.ssd_card):
             card.apply_theme(palette)
 
     @Slot(float)
@@ -306,6 +312,7 @@ class Dashboard(QWidget):
         self.gpu_card.set_caption_text(tr("stat_gpu_caption"))
         self.fan_card.set_caption_text(tr("stat_fan_caption"))
         self.battery_card.set_caption_text(tr("stat_battery_caption"))
+        self.ssd_card.retranslate_ui()
         self.brand_label.setText(f"v{APP_VERSION}")
         self.fan_control.retranslate_ui()
         self.battery_control.retranslate_ui()
