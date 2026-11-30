@@ -63,7 +63,7 @@ class ChannelRailTests(unittest.TestCase):
                          f"55{tr('percent_unit')}")
         self.assertEqual(self.rail.cpu_row.detail_label.text(),
                          tr("rail_pipeline_format", raw=75, ctrl=74,
-                            curve=45, guard=0))
+                            curve=45, floor=0))
         self.assertIn(tr("rail_mode_split"), self.rail.mode_pill.text())
 
         assist_pill = self.rail.cpu_row._pills[2]
@@ -109,7 +109,7 @@ class ChannelRailTests(unittest.TestCase):
             gpu=channel(60, None, None, 0, 30, 30, 30),
         ))
         self.assertEqual(self.rail.cpu_row.detail_label.text(),
-                         tr("rail_fixed_line", speed=30, guard=0))
+                         tr("rail_fixed_line", speed=30, floor=0))
         self.assertIn("fixed 30", self.rail.cpu_row.detail_label.text())
         self.assertFalse(self.rail.gpu_row._pills[4].isHidden())
 

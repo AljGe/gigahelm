@@ -141,7 +141,9 @@ class GpuFooterTests(unittest.TestCase):
         self.state.set_gpu_util(42)
         self._footer_check = None
         self.dashboard._update_gpu_card_footer()
-        self.assertEqual(self._footer(), f"1500{tr('rpm_unit')} · 42{tr('percent_unit')}")
+        self.assertEqual(
+            self._footer(),
+            f"1500{tr('rpm_unit')} · {tr('stat_gpu_util_format', util=42)}")
 
     def test_footer_without_util_is_rpm_only(self):
         self.state.set_fan2_rpm(1500)

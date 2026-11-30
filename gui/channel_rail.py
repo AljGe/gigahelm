@@ -19,6 +19,7 @@ from .qt import (
 )
 from .theme import ThemeManager
 from .tooltip_manager import tooltip_manager
+from .flow_layout import FlowLayout
 from core.fan_duty import FAN_PERCENT_MIN_SPIN, effective_percent
 from core.fan_trace import ChannelTrace, FanCycleTrace
 from core.state import AppState, ProfileState
@@ -31,7 +32,9 @@ from tools.localization import tr
 _EMPTY_VALUE = "\u2014"
 
 _BAR_HEIGHT = 8
-_PILL_STRIP_HEIGHT = 18
+# Two pill rows: an outlier cycle can raise five deltas at once and a 200 px
+# rail cannot fit them on one line at a legible size.
+_PILL_STRIP_HEIGHT = 46
 
 
 class DutyStageBar(QWidget):
@@ -94,8 +97,8 @@ class DutyStageBar(QWidget):
             fill(self._shaped, 0.30)
         fill(self._applied, 0.95)
 
-        spin_pen = QPen(QColor(palette.danger), 1, Qt.PenStyle.DashLine)
-        spin_pen.setColor(self._alpha(palette.danger, 0.30))
+        spin_pen = QPen(QColor(palette.text_muted), 1, Qt.PenStyle.DashLine)
+        spin_pen.setColor(self._alpha(palette.text_muted, 0.55))
         painter.setPen(spin_pen)
         spin_x = self._x(FAN_PERCENT_MIN_SPIN)
         painter.drawLine(QPointF(spin_x, track.top()), QPointF(spin_x, track.bottom()))
@@ -158,15 +161,18 @@ class ChannelRow(QFrame):
         # 200 px rail: the pipeline line is close to the margin, so let it
         # wrap instead of clipping in the longer locales.
         self.detail_label.setWordWrap(True)
+        tooltip_manager.register(self.detail_label, "rail_detail_tooltip")
         layout.addWidget(self.detail_label)
 
         # Fixed-height strip: pills appear and vanish every cycle, and a
-        # shrinking container would make the whole rail jump.
+        # shrinking container would make the whole rail jump. It is hidden
+        # only when there is no cycle at all (BIOS / no trace), where nothing
+        # can ever fill it.
         strip = QWidget(self)
         strip.setFixedHeight(_PILL_STRIP_HEIGHT)
-        strip_layout = QHBoxLayout(strip)
+        self._pills_strip = strip
+        strip_layout = FlowLayout(strip, spacing=4)
         strip_layout.setContentsMargins(0, 0, 0, 0)
-        strip_layout.setSpacing(4)
         self._pill_layout = strip_layout
         self._pills: List[QLabel] = []
         self._pill_keys = ["rail_twin_wake_pill", "rail_detune_pill", "rail_assist_pill"]
@@ -178,7 +184,6 @@ class ChannelRow(QFrame):
             pill.hide()
             strip_layout.addWidget(pill)
             self._pills.append(pill)
-        strip_layout.addStretch(1)
         layout.addWidget(strip)
 
     def _channel_color(self) -> str:
@@ -200,6 +205,7 @@ class ChannelRow(QFrame):
             self._hide_pills()
             return
 
+        self._pills_strip.show()
         self.value_label.setText(
             f"{effective_percent(trace.applied_pct)}{tr('percent_unit')}")
         self.bar.set_values(trace.curve_pct, trace.shaped_pct,
@@ -214,13 +220,13 @@ class ChannelRow(QFrame):
             return tr("rail_no_cycle")
         if mode == FAN_MODE_CUSTOM:
             speed = custom_speed if custom_speed is not None else 0
-            return tr("rail_fixed_line", speed=int(speed), guard=int(trace.guard_pct))
+            return tr("rail_fixed_line", speed=int(speed), floor=int(trace.guard_pct))
         if (trace.raw_temp == TEMP_READ_ERROR_VALUE
                 or trace.ctrl_temp is None or trace.curve_pct is None):
-            return tr("rail_sensor_error_line", guard=int(trace.guard_pct))
+            return tr("rail_sensor_error_line", floor=int(trace.guard_pct))
         return tr("rail_pipeline_format",
                   raw=int(trace.raw_temp), ctrl=int(round(trace.ctrl_temp)),
-                  curve=int(trace.curve_pct), guard=int(trace.guard_pct))
+                  curve=int(trace.curve_pct), floor=int(trace.guard_pct))
 
     def _update_pills(self, trace: ChannelTrace, asleep: bool, ff_offset_c: float) -> None:
         states: List[bool] = [trace.twin_wake_delta > 0,
@@ -247,6 +253,7 @@ class ChannelRow(QFrame):
     def _hide_pills(self) -> None:
         for pill in self._pills:
             pill.hide()
+        self._pills_strip.hide()
         self._pill_layout.activate()
 
     def retranslate_ui(self) -> None:

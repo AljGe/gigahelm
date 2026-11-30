@@ -56,8 +56,13 @@ class LightweightCurveCanvas(QWidget):
         # 340 px (not 400): the 200 px rail shares the curve card, and the
         # dashboard must still fit a 1000 px window without the plot being
         # clipped out of the layout's minimum.
-        self.setMinimumSize(340, 250)
+        # 280 px: the card may drop the 200 px rail below its own threshold,
+        # and the axis labels thin out instead of colliding.
+        self.setMinimumSize(280, 250)
+        # Focusable so the canvas-scoped undo/redo shortcuts can actually fire
+        # (a WidgetShortcut needs its widget to hold focus).
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName(tr("canvas_accessible_name"))
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -69,9 +74,9 @@ class LightweightCurveCanvas(QWidget):
         self._drag_before_data: Optional[FanTable] = None
         self._hovered_point_index: Optional[int] = None
         self._plot_area = QRectF()
-        # Right margin holds the applied-duty labels (the rail next to the
-        # canvas explains the pipeline; the plot edge states the result).
-        self._margins = {'left': 52, 'top': 16, 'right': 64, 'bottom': 34}
+        # Top gutter: the live CPU/GPU chips sit above the plot instead of
+        # covering it; right margin holds the applied-duty labels.
+        self._margins = {'left': 52, 'top': 44, 'right': 64, 'bottom': 34}
 
         # 缓存绘图对象
         self._background_pixmap: Optional[QPixmap] = None
@@ -241,6 +246,9 @@ class LightweightCurveCanvas(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
+        entries = self._indicator_entries()
+        self._sync_gutters(entries)
+
         if self._background_pixmap is None or self._background_pixmap.size() != self.size():
             self._background_pixmap = QPixmap(self.size())
             self._background_pixmap.fill(Qt.GlobalColor.transparent)
@@ -261,10 +269,36 @@ class LightweightCurveCanvas(QWidget):
         self._draw_temp_indicators(painter)
         self._draw_ema_markers(painter)
         self._draw_applied_markers(painter)
-        self._draw_indicator_badges(painter)
+        self._draw_indicator_badges(painter, entries)
         self._draw_probe(painter)
         self._draw_point_badge(painter)
+        self._draw_focus_ring(painter)
         painter.end()
+
+    def _desired_gutters(self, entries) -> Tuple[int, int]:
+        """Reserve room for the stacked live chips (top) and the applied-duty
+        labels (right) instead of letting either overlap the plot."""
+        metrics = QFontMetrics(self._chip_font())
+        top = 44
+        if entries:
+            chip_height = metrics.height() + 6
+            top = max(top, 6 + len(entries) * chip_height + (len(entries) - 1) * 4 + 4)
+        right = 64
+        applied = self._applied_marker_entries()
+        if applied:
+            widest = max(metrics.horizontalAdvance(text) for _pct, text, _color in applied)
+            right = max(right, widest + 14)
+        return int(top), int(right)
+
+    def _sync_gutters(self, entries) -> None:
+        top, right = self._desired_gutters(entries)
+        if top == self._margins['top'] and right == self._margins['right']:
+            return
+        self._margins['top'] = top
+        self._margins['right'] = right
+        self._update_plot_area()
+        self._background_pixmap = None
+        self._recache_curves()
 
     def _draw_background(self, painter: QPainter):
         """The card already paints the outer surface; only the plot area is filled here."""
@@ -307,18 +341,19 @@ class LightweightCurveCanvas(QWidget):
         painter.save()
         painter.setClipPath(self._plot_clip_path())
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._alpha(palette.danger, 0.07))
+        # Informational, not an alarm: red is reserved for the safety floor.
+        painter.setBrush(self._alpha(palette.text_muted, 0.12))
         painter.drawRect(band)
-        painter.setPen(QPen(self._alpha(palette.danger, 0.30), 1, Qt.PenStyle.DashLine))
+        painter.setPen(QPen(self._alpha(palette.text_muted, 0.40), 1, Qt.PenStyle.DashLine))
         painter.drawLine(QPointF(band.left(), top), QPointF(band.right(), top))
         painter.restore()
 
         if band.height() < 14:
             return
         font = QFont(self.font())
-        font.setPointSize(8)
+        font.setPointSize(9)
         painter.setFont(font)
-        painter.setPen(self._alpha(palette.danger, 0.70))
+        painter.setPen(self._alpha(palette.text_muted, 0.85))
         painter.drawText(QRectF(band.left() + 8, top + 2, band.width() - 16, 14),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
                          tr("canvas_ec_band_label"))
@@ -339,7 +374,7 @@ class LightweightCurveCanvas(QWidget):
         pen.setStyle(Qt.PenStyle.DashLine)
 
         font = QFont(self.font())
-        font.setPointSize(8)
+        font.setPointSize(9)
         painter.setFont(font)
 
         min_temp = self._get_setting('min_display_temp_c', DEFAULT_MIN_DISPLAY_TEMP_C)
@@ -356,14 +391,22 @@ class LightweightCurveCanvas(QWidget):
         painter.restore()
 
         painter.setPen(label_color)
-        for speed in range(MIN_FAN_PERCENT, MAX_FAN_PERCENT + 1, 20):
+        # 25 % steps: the lowest label then sits on the band edge instead of a
+        # 20 % tick that appears to annotate the 25 % dashed line.
+        for speed in range(MIN_FAN_PERCENT, MAX_FAN_PERCENT + 1, 25):
             p = self._data_to_widget_coords(min_temp, speed)
             painter.drawText(
                 QRectF(self._plot_area.left() - 46, p.y() - 10, 42, 20),
                 Qt.AlignmentFlag.AlignRight,
                 f"{speed}{tr('percent_unit')}",
             )
-        for temp in self._axis_temperatures():
+        temps = self._axis_temperatures()
+        pitch = self._plot_area.width() / max(1, len(temps) - 1)
+        # 40 px label boxes: 10 °C steps collide below ~34 px of pitch.
+        label_step = 10 if pitch >= 34 else 20
+        for temp in temps:
+            if temp % label_step:
+                continue
             p = self._data_to_widget_coords(temp, MIN_FAN_PERCENT)
             painter.drawText(
                 QRectF(p.x() - 20, self._plot_area.bottom() + 5, 40, 20),
@@ -481,10 +524,6 @@ class LightweightCurveCanvas(QWidget):
                 self._plot_area.bottom() - metrics.height() / 2.0 - 10)
         rect = QRectF(self._plot_area.right() - width - 6, y - metrics.height() / 2.0,
                       width, metrics.height())
-        # The stacked sensor chips own the top-right corner; a label that
-        # would land under them is pure noise (the legend names the line).
-        if rect.intersects(QRectF(self._badge_area_rect())):
-            return
         painter.setFont(font)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(self._alpha(palette.surface, 0.85))
@@ -651,7 +690,7 @@ class LightweightCurveCanvas(QWidget):
     # -------------------------------------------------------------- badges ----
     def _chip_font(self) -> QFont:
         font = QFont(self.font())
-        font.setPointSize(8)
+        font.setPointSize(9)
         return font
 
     def _indicator_entries(self) -> List[Tuple[str, str]]:
@@ -660,8 +699,8 @@ class LightweightCurveCanvas(QWidget):
         min_temp = self._get_setting('min_display_temp_c', DEFAULT_MIN_DISPLAY_TEMP_C)
         entries: List[Tuple[str, str]] = []
         pairs = (
-            ('cpu', 'CPU', self.state.get_cpu_temp(), palette.dot_cpu),
-            ('gpu', 'GPU', self.state.get_gpu_temp(), palette.dot_gpu),
+            ('cpu', 'CPU', self.state.get_cpu_temp(), palette.curve_cpu),
+            ('gpu', 'GPU', self.state.get_gpu_temp(), palette.curve_gpu),
         )
         for curve_type, label, temp, color in pairs:
             # Same guard as the crosshair lines: no badge for temps the
@@ -683,37 +722,52 @@ class LightweightCurveCanvas(QWidget):
             entries.append((text, color))
         return entries
 
-    def _indicator_badge_rects(self) -> List[Tuple[QRectF, str, str]]:
+    def _indicator_badge_rects(self, entries: List[Tuple[str, str]]) -> List[Tuple[QRectF, str, str]]:
         metrics = QFontMetrics(self._chip_font())
         rects: List[Tuple[QRectF, str, str]] = []
-        y = self._plot_area.top() + 8
-        for text, color in self._indicator_entries():
+        y = 6.0
+        right = self._plot_area.right()
+        for text, color in entries:
             width = metrics.horizontalAdvance(text) + 16
             height = metrics.height() + 6
-            rects.append((QRectF(self._plot_area.right() - 8 - width, y, width, height), text, color))
-            y += height + 6
+            rects.append((QRectF(right - width, y, width, height), text, color))
+            y += height + 4
         return rects
 
     def _badge_area_rect(self) -> QRect:
-        """Fixed reserve covering both stacked indicator chips (widest
-        realistic chip: 'CPU 100°C · EMA 99°C')."""
-        height = int(2 * (QFontMetrics(self._chip_font()).height() + 6) + 16)
-        return QRect(
-            int(self._plot_area.right()) - 170,
-            int(self._plot_area.top()),
-            170,
-            height,
-        )
+        """Top gutter reserved for the stacked indicator chips; repaint region
+        only, the plot itself is never covered."""
+        return QRect(0, 0, self.width(), int(self._margins['top']))
 
-    def _draw_indicator_badges(self, painter: QPainter):
+    def _draw_indicator_badges(self, painter: QPainter, entries: List[Tuple[str, str]]):
         palette = self.theme.palette()
         painter.setFont(self._chip_font())
-        for rect, text, border_color in self._indicator_badge_rects():
+        for rect, text, border_color in self._indicator_badge_rects(entries):
             painter.setPen(QPen(QColor(border_color), 1))
             painter.setBrush(QColor(palette.surface))
             painter.drawRoundedRect(rect, 6, 6)
             painter.setPen(QColor(palette.text))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+
+    def _draw_focus_ring(self, painter: QPainter) -> None:
+        """Keyboard focus is otherwise invisible on a painted canvas; the ring
+        also signals that Ctrl+Z/Ctrl+Shift+Z will act on the curve."""
+        if not self.hasFocus():
+            return
+        painter.save()
+        painter.setPen(QPen(QColor(self.theme.palette().accent), 1.5))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(self._plot_area.adjusted(-1.5, -1.5, 1.5, 1.5),
+                                _PLOT_RADIUS + 1.5, _PLOT_RADIUS + 1.5)
+        painter.restore()
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self.update()
 
     def _draw_point_badge(self, painter: QPainter):
         index = self._dragging_point_index
@@ -729,7 +783,7 @@ class LightweightCurveCanvas(QWidget):
         font = self._chip_font()
         metrics = QFontMetrics(font)
         temp, speed = data[index]
-        text = tr("curve_point_tooltip", temp=int(temp), speed=int(speed))
+        text = tr("curve_point_badge_format", temp=int(temp), speed=int(speed))
         width = metrics.horizontalAdvance(text) + 16
         height = metrics.height() + 8
 
@@ -832,7 +886,7 @@ class LightweightCurveCanvas(QWidget):
         gpu_temp = self.state.get_gpu_temp()
         # Dotted guides in a dimmed shade of their curve's colour: ties each
         # measurement to the curve it drives (blue CPU, green GPU) without
-        # reading as an alarm — dot_cpu red spawned 'why are there red
+        # reading as an alarm — red crosses spawned 'why are there red
         # points' confusion, plain grey felt disconnected from the curves.
         for curve_type, temp in (('cpu', cpu_temp), ('gpu', gpu_temp)):
             if temp == TEMP_READ_ERROR_VALUE or not self.get_curve_data(curve_type):
@@ -957,6 +1011,7 @@ class LightweightCurveCanvas(QWidget):
 
     # ----------------------------------------------------------------- i18n ---
     def retranslate_ui(self):
+        self.setAccessibleName(tr("canvas_accessible_name"))
         self._background_pixmap = None
         self.update()
 
@@ -984,7 +1039,7 @@ class LightweightCurveCanvas(QWidget):
 
     def _update_curve_in_state(self, curve_type: CurveType, data: FanTable):
         self.profile_manager.set_curve_data(curve_type, data)
-        self.transient_status_signal.emit(tr("saving_config"), 2000)
+        self.transient_status_signal.emit(tr("saving_in_progress"), 2000)
 
     def _commit_edit(self, curve_type: CurveType, before: Optional[FanTable], after: FanTable):
         """Persist one user edit and announce it for undo history; no-ops
@@ -999,11 +1054,20 @@ class LightweightCurveCanvas(QWidget):
     def mousePressEvent(self, event: QMouseEvent):
         pos = event.position()
         if not self._plot_area.contains(pos): return
+        # Focus on click so the canvas-scoped undo/redo shortcuts arm.
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
         point_info = self._get_point_at_event(pos)
         if event.button() == Qt.MouseButton.LeftButton and point_info:
             self._dragging_point_index = point_info[1]
             self._drag_before_data = [list(p) for p in self.get_curve_data(self.active_curve_type)]
         elif event.button() == Qt.MouseButton.RightButton and point_info:
+            self._show_point_menu(point_info, event.globalPosition().toPoint())
+
+    def _show_point_menu(self, point_info, global_pos) -> None:
+        """Deleting is destructive; it goes through a menu, not a bare click."""
+        menu = QMenu(self)
+        delete_action = menu.addAction(tr("canvas_delete_point"))
+        if menu.exec(global_pos) is delete_action:
             self._delete_point(*point_info)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent):

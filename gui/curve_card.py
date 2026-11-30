@@ -29,6 +29,8 @@ from core.settings_manager import SettingsManager
 from config.settings import FAN_MODE_AUTO, FAN_MODE_CUSTOM
 from tools.localization import tr
 
+_RAIL_MIN_CARD_WIDTH = 640
+
 
 class _ProfileChip(QPushButton):
     """Profile button that reports right clicks to its card."""
@@ -79,12 +81,12 @@ class _LegendSwatch(QWidget):
                 painter.setBrush(QColor(color))
                 painter.drawEllipse(QPointF(x, y), 2.5, 2.5)
         elif self._kind == "ec_floor":
-            fill = QColor(palette.danger)
+            fill = QColor(palette.text_muted)
             fill.setAlphaF(0.15)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(fill)
             painter.drawRect(QRectF(0, y - 3, self.width(), 8))
-            painter.setPen(QPen(QColor(palette.danger), 1, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(QColor(palette.text_muted), 1, Qt.PenStyle.DashLine))
             painter.drawLine(QPointF(0, y - 4), QPointF(self.width(), y - 4))
         elif self._kind == "envelope":
             painter.setPen(QPen(QColor(palette.accent), 2.5))
@@ -162,17 +164,22 @@ class CurveCard(QFrame):
         header.addWidget(self.curve_switch)
 
         self.undo_curve_button = QPushButton("\u21b6", self)
-        self.undo_curve_button.setObjectName("resetCurveButton")
+        self.undo_curve_button.setObjectName("iconGhostButton")
+        self.undo_curve_button.setFixedSize(26, 26)
         self.undo_curve_button.setToolTip(tr("undo_curve_tooltip"))
+        self.undo_curve_button.setAccessibleName(tr("undo_curve_tooltip"))
         self.undo_curve_button.setEnabled(False)
         header.addWidget(self.undo_curve_button)
 
         self.redo_curve_button = QPushButton("\u21b7", self)
-        self.redo_curve_button.setObjectName("resetCurveButton")
+        self.redo_curve_button.setObjectName("iconGhostButton")
+        self.redo_curve_button.setFixedSize(26, 26)
         self.redo_curve_button.setToolTip(tr("redo_curve_tooltip"))
+        self.redo_curve_button.setAccessibleName(tr("redo_curve_tooltip"))
         self.redo_curve_button.setEnabled(False)
         header.addWidget(self.redo_curve_button)
 
+        header.addSpacing(10)
         self.reset_curve_button = QPushButton(tr("reset_curve_button"), self)
         self.reset_curve_button.setObjectName("resetCurveButton")
         tooltip_manager.register(self.reset_curve_button, "reset_curve_tooltip")
@@ -185,10 +192,23 @@ class CurveCard(QFrame):
         self.profile_chips_layout = chips_row
         layout.addLayout(chips_row)
 
+        self.hint_label = QLabel(tr("canvas_hint"), self)
+        self.hint_label.setObjectName("subtleLabel")
+        self.hint_label.setWordWrap(True)
+        layout.addWidget(self.hint_label)
+
         self.add_profile_button = QPushButton("+", self)
         self.add_profile_button.setObjectName("addProfileButton")
         self.add_profile_button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         tooltip_manager.register(self.add_profile_button, "add_profile_tooltip")
+
+        # Visible entry point for rename/delete/save-into: those actions used
+        # to be reachable only by right-clicking a chip.
+        self.profile_menu_button = QPushButton("\u22ef", self)
+        self.profile_menu_button.setObjectName("iconGhostButton")
+        self.profile_menu_button.setFixedSize(24, 24)
+        self.profile_menu_button.setAccessibleName(tr("profile_actions_tooltip"))
+        tooltip_manager.register(self.profile_menu_button, "profile_actions_tooltip")
 
         # Legend below the plot body: what each colour/shape on the canvas
         # means. Rebuilt when the mode changes, because custom/BIOS modes
@@ -214,6 +234,7 @@ class CurveCard(QFrame):
         self.undo_curve_button.clicked.connect(self._undo_curve_edit)
         self.redo_curve_button.clicked.connect(self._redo_curve_edit)
         self.add_profile_button.clicked.connect(self._handle_add_profile_clicked)
+        self.profile_menu_button.clicked.connect(self._open_active_profile_menu)
 
         # Canvas-scoped shortcuts; StandardKey.Redo covers Ctrl+Shift+Z and
         # Ctrl+Y. Widget context keeps the native undo of text fields working.
@@ -253,7 +274,7 @@ class CurveCard(QFrame):
         curve_type, points = snapshot
         self.settings_manager.set_active_curve_type(curve_type)
         self.profile_manager.set_curve_data(curve_type, points)
-        self.canvas.transient_status_signal.emit(tr("saving_config"), 2000)
+        self.canvas.transient_status_signal.emit(tr("saving_in_progress"), 2000)
         self._sync_history_buttons()
 
     def _on_reset_clicked(self) -> None:
@@ -280,7 +301,7 @@ class CurveCard(QFrame):
         while self.profile_chips_layout.count():
             item = self.profile_chips_layout.takeAt(0)
             widget = item.widget()
-            if widget is None or widget is self.add_profile_button:
+            if widget is None or widget in (self.add_profile_button, self.profile_menu_button):
                 continue
             tooltip_manager.unregister(widget)
             widget.deleteLater()
@@ -295,6 +316,19 @@ class CurveCard(QFrame):
             self.profile_chips_layout.addWidget(chip)
 
         self.profile_chips_layout.addWidget(self.add_profile_button)
+        self.profile_chips_layout.addWidget(self.profile_menu_button)
+
+    @Slot()
+    def _open_active_profile_menu(self) -> None:
+        """The visible ⋯ button acts on the active profile's chip."""
+        active_name = self.state.get_active_profile_name()
+        chip = next((c for c in self._chips if c.profile_name == active_name), None)
+        if chip is None:
+            return
+        self._show_profile_menu(
+            chip,
+            self.profile_menu_button.mapToGlobal(
+                QPoint(0, self.profile_menu_button.height())))
 
     def _show_profile_menu(self, chip: _ProfileChip, global_pos: QPoint) -> None:
         name = chip.profile_name
@@ -386,7 +420,9 @@ class CurveCard(QFrame):
                               ("gpu", "legend_gpu_curve"),
                               ("ema", "legend_ema_point"),
                               ("floor", "legend_safety_floor")]
-        if mode in (FAN_MODE_AUTO, FAN_MODE_CUSTOM):
+        if (mode in (FAN_MODE_AUTO, FAN_MODE_CUSTOM)
+                and self.state.get_fan_cycle_trace() is not None):
+            # No trace yet: no right-edge markers exist, so no legend entry.
             specs.append(("applied", "legend_applied_duty"))
         specs.append(("ec_floor", "legend_ec_floor"))
         trace = self.state.get_fan_cycle_trace()
@@ -426,9 +462,21 @@ class CurveCard(QFrame):
         self.curve_switch.set_segment_text("cpu", tr("cpu_curve_button"))
         self.curve_switch.set_segment_text("gpu", tr("gpu_curve_button"))
         self.reset_curve_button.setText(tr("reset_curve_button"))
+        self.hint_label.setText(tr("canvas_hint"))
+        self.undo_curve_button.setToolTip(tr("undo_curve_tooltip"))
+        self.undo_curve_button.setAccessibleName(tr("undo_curve_tooltip"))
+        self.redo_curve_button.setToolTip(tr("redo_curve_tooltip"))
+        self.redo_curve_button.setAccessibleName(tr("redo_curve_tooltip"))
+        self.profile_menu_button.setAccessibleName(tr("profile_actions_tooltip"))
         self._rebuild_legend(force=True)
         self.rail.retranslate_ui()
         self.canvas.retranslate_ui()
+
+    def resizeEvent(self, event) -> None:
+        # The rail is detail; below the threshold the plot wins and the
+        # canvas right-edge markers still name each channel's duty.
+        self.rail.setVisible(self.width() >= _RAIL_MIN_CARD_WIDTH)
+        super().resizeEvent(event)
 
     def apply_theme(self) -> None:
         self._rebuild_legend(force=True)

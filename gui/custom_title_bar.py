@@ -1,25 +1,23 @@
 # -*- coding: utf-8 -*-
 """
-The frameless window's title bar: brand, status text, language picker,
-theme switch and the three window controls.
+The frameless window's title bar: brand, status text, the settings button and
+the three window controls.
 """
 
 from typing import Optional
 
 from .qt import (
-    QWidget, QHBoxLayout, QLabel, QPushButton, QComboBox, QSize, Qt, QIcon, QPixmap,
-    QPainter, QSvgRenderer, QByteArray, QMainWindow, Slot,
+    QWidget, QHBoxLayout, QLabel, QPushButton, QSize, Qt, QIcon, QPixmap,
+    QPainter, QSvgRenderer, QByteArray, QMainWindow, Signal,
 )
 from .app_icon import load_app_icon
 from .theme import ThemeManager
 from core.state import AppState
-from core.settings_manager import SettingsManager
-from tools.localization import tr, get_available_languages, get_current_language
-from config.settings import THEME_MODE_SYSTEM, THEME_MODE_DARK, THEME_MODE_LIGHT
+from tools.localization import tr
 
 ICON_SIZE = 10
 WINDOW_BUTTON_SIZE = 32
-THEME_BUTTON_SIZE = 28
+ICON_BUTTON_SIZE = 28
 LOGO_SIZE = 22
 
 SVG_MINIMIZE = """
@@ -43,46 +41,22 @@ SVG_CLOSE = """
   <path stroke="{color}" stroke-width="2.5" d="M2.5 2.5l7 7M2.5 9.5l7-7"/>
 </svg>
 """
-SVG_THEME_SYSTEM = """
-<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">
-  <circle cx="7" cy="7" r="5.3" fill-opacity="0" stroke="{color}" stroke-width="1.6"/>
-  <path fill="{color}" d="M7 1.7a5.3 5.3 0 0 1 0 10.6z"/>
-</svg>
-"""
-SVG_THEME_DARK = """
-<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">
-  <path fill-opacity="0" stroke="{color}" stroke-width="1.6" stroke-linejoin="round"
-        d="M11.6 8.7A5.2 5.2 0 0 1 5.3 2.4a5.6 5.6 0 1 0 6.3 6.3z"/>
-</svg>
-"""
-SVG_THEME_LIGHT = """
-<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">
-  <circle cx="7" cy="7" r="3.1" fill-opacity="0" stroke="{color}" stroke-width="1.6"/>
-  <path stroke="{color}" stroke-width="1.6" stroke-linecap="round"
-        d="M7 1v1.6M7 11.4V13M1 7h1.6M11.4 7H13M2.8 2.8l1.1 1.1M10.1 10.1l1.1 1.1M11.2 2.8l-1.1 1.1M3.9 10.1l-1.1 1.1"/>
-</svg>
-"""
-
-_THEME_ICONS = {
-    THEME_MODE_SYSTEM: SVG_THEME_SYSTEM,
-    THEME_MODE_DARK: SVG_THEME_DARK,
-    THEME_MODE_LIGHT: SVG_THEME_LIGHT,
-}
 
 
 class CustomTitleBar(QWidget):
-    """Custom title bar with brand, status, language and theme controls."""
+    """Custom title bar with brand, status, settings and window controls."""
+
+    settings_requested = Signal()
+
 
     def __init__(
         self,
         state: AppState,
-        settings_manager: SettingsManager,
         theme: ThemeManager,
         parent: Optional[QMainWindow] = None,
     ):
         super().__init__(parent)
         self.state = state
-        self.settings_manager = settings_manager
         self.theme = theme
 
         self.setObjectName("customTitleBar")
@@ -105,15 +79,12 @@ class CustomTitleBar(QWidget):
         self.status_label.setProperty("level", "info")
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.language_combo = QComboBox(self)
-        self._populate_language_combo()
-        self.language_combo.currentIndexChanged.connect(self._on_language_changed)
-
-        self.theme_button = QPushButton(self)
-        self.theme_button.setObjectName("themeButton")
-        self.theme_button.setFixedSize(QSize(THEME_BUTTON_SIZE, THEME_BUTTON_SIZE))
-        self.theme_button.setIconSize(QSize(14, 14))
-        self.theme_button.clicked.connect(self._on_theme_button_clicked)
+        self.settings_button = QPushButton("\u2699", self)
+        self.settings_button.setObjectName("iconGhostButton")
+        self.settings_button.setFixedSize(QSize(ICON_BUTTON_SIZE, ICON_BUTTON_SIZE))
+        self.settings_button.setToolTip(tr("settings_tooltip"))
+        self.settings_button.setAccessibleName(tr("settings_tooltip"))
+        self.settings_button.clicked.connect(self.settings_requested.emit)
 
         self.minimize_button = QPushButton(self)
         self.maximize_button = QPushButton(self)
@@ -130,8 +101,7 @@ class CustomTitleBar(QWidget):
         layout.addStretch(1)
         layout.addWidget(self.status_label)
         layout.addStretch(1)
-        layout.addWidget(self.language_combo)
-        layout.addWidget(self.theme_button)
+        layout.addWidget(self.settings_button)
         layout.addSpacing(4)
         layout.addWidget(self.minimize_button)
         layout.addWidget(self.maximize_button)
@@ -154,20 +124,12 @@ class CustomTitleBar(QWidget):
 
     def apply_theme(self) -> None:
         """Re-render every icon and tooltip for the active palette."""
-        palette = self.theme.palette()
-        text_color = palette.text
+        text_color = self.theme.palette().text
         self.minimize_button.setIcon(self._create_svg_icon(SVG_MINIMIZE, text_color))
         self.close_button.setIcon(self._create_svg_icon(SVG_CLOSE, text_color))
         self.update_window_state(self._is_maximized())
-
-        mode = self.theme.mode()
-        self.theme_button.setIcon(
-            self._create_svg_icon(_THEME_ICONS.get(mode, SVG_THEME_SYSTEM), palette.text_muted, 14)
-        )
-        self.theme_button.setToolTip(tr(
-            "theme_button_tooltip",
-            mode=tr(f"theme_mode_{mode}"),
-        ))
+        self.settings_button.setToolTip(tr("settings_tooltip"))
+        self.settings_button.setAccessibleName(tr("settings_tooltip"))
 
     def update_window_state(self, is_maximized: bool) -> None:
         color = self.theme.palette().text
@@ -187,44 +149,10 @@ class CustomTitleBar(QWidget):
         window = self._main_window()
         return bool(window.isMaximized()) if window else False
 
-    # ---------------------------------------------------------- controls ----
-    @Slot()
-    def _on_theme_button_clicked(self) -> None:
-        self.theme.cycle()
-        window = self._main_window()
-        if window is not None:
-            window.set_transient_status(
-                tr("theme_changed_status", mode=tr(f"theme_mode_{self.theme.mode()}")), 1500
-            )
-
-    def _populate_language_combo(self) -> None:
-        self.language_combo.blockSignals(True)
-        self.language_combo.clear()
-        current_lang_code = get_current_language()
-        available_langs = get_available_languages()
-
-        current_idx = 0
-        codes_in_order = sorted(available_langs.keys())
-
-        for i, code in enumerate(codes_in_order):
-            self.language_combo.addItem(available_langs[code], code)
-            if code == current_lang_code:
-                current_idx = i
-
-        if codes_in_order:
-            self.language_combo.setCurrentIndex(current_idx)
-        self.language_combo.blockSignals(False)
-
-    def _on_language_changed(self, index: int) -> None:
-        new_lang_code = self.language_combo.itemData(index)
-        if new_lang_code and new_lang_code != get_current_language():
-            self.settings_manager.set_language(new_lang_code)
-
     def retranslate_ui(self) -> None:
         self.title_label.setText(tr("window_title"))
-        self._populate_language_combo()
         self.update_window_state(self._is_maximized())
         self.apply_theme()
 
 
-__all__ = ["CustomTitleBar", "ICON_SIZE", "WINDOW_BUTTON_SIZE", "THEME_BUTTON_SIZE", "LOGO_SIZE"]
+__all__ = ["CustomTitleBar", "ICON_SIZE", "WINDOW_BUTTON_SIZE", "ICON_BUTTON_SIZE", "LOGO_SIZE"]

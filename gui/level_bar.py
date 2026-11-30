@@ -23,12 +23,29 @@ class LevelBar(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._track_color = QColor("#2A2D30")
         self._fill_color = QColor("#2DD4BF")
+        self._marker_color = QColor("#E6EDF6")
+        self._marker_halo = QColor("#161B22")
         self._level: Optional[float] = None
+        self._marker: Optional[float] = None
 
     def set_colors(self, track: str, fill: str) -> None:
         """Set the track and fill colours (CSS hex strings)."""
         self._track_color = QColor(track)
         self._fill_color = QColor(fill)
+        self.update()
+
+    def set_marker_colors(self, halo: str, marker: str) -> None:
+        """Set the marker's halo (the surface behind the bar) and its color."""
+        self._marker_halo = QColor(halo)
+        self._marker_color = QColor(marker)
+        self.update()
+
+    def set_marker(self, level: Optional[float]) -> None:
+        """Mark a second fraction (e.g. the charge cap); `None` hides it."""
+        new_marker = None if level is None else max(0.0, min(1.0, float(level)))
+        if new_marker == self._marker:
+            return
+        self._marker = new_marker
         self.update()
 
     def set_level(self, level: Optional[float]) -> None:
@@ -52,4 +69,13 @@ class LevelBar(QWidget):
             fill_rect = QRectF(rect.left(), rect.top(), rect.width() * self._level, rect.height())
             painter.setBrush(self._fill_color)
             painter.drawRoundedRect(fill_rect, self.RADIUS, self.RADIUS)
+
+        if self._marker is not None:
+            # Halo first so the tick reads over both the fill and the track.
+            x = rect.left() + rect.width() * self._marker
+            x = max(rect.left() + 1.5, min(rect.right() - 1.5, x))
+            painter.setBrush(self._marker_halo)
+            painter.drawRect(QRectF(x - 2.0, rect.top() - 1.0, 4.0, rect.height() + 2.0))
+            painter.setBrush(self._marker_color)
+            painter.drawRect(QRectF(x - 1.0, rect.top() - 1.0, 2.0, rect.height() + 2.0))
         painter.end()

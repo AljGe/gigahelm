@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -19,6 +20,8 @@ from core.state import AppState  # noqa: E402
 from core.profile_manager import ProfileManager  # noqa: E402
 from core.settings_manager import SettingsManager  # noqa: E402
 from gui.FanControlPanel import FanControlPanel  # noqa: E402
+from gui.SettingsDialog import SettingsDialog  # noqa: E402
+from gui.theme import ThemeManager  # noqa: E402
 
 
 def _fresh_state(tmp):
@@ -166,6 +169,36 @@ class SplitCheckboxTests(unittest.TestCase):
         self.assertFalse(self.panel.split_checkbox.isEnabled())
         self.panel._apply_mode("auto")
         self.assertTrue(self.panel.split_checkbox.isEnabled())
+
+
+class StartOnBootFeedbackTests(unittest.TestCase):
+    """A failed schtasks mutation used to only print to stderr and leave the
+    checkbox showing a task that does not exist."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="gigahelm-boot-")
+        self.addCleanup(self.tmp.cleanup)
+        self.paths, self.state, self.manager = _fresh_state(self.tmp)
+        self.manager.load_config()
+        self.settings = SettingsManager(self.state, self.manager)
+        self.dialog = SettingsDialog(
+            self.state, self.settings, ThemeManager(self.state, self.settings))
+        # Show the switch on without spawning a real schtasks call.
+        self.dialog.start_on_boot_checkbox.blockSignals(True)
+        self.dialog.start_on_boot_checkbox.setChecked(True)
+        self.dialog.start_on_boot_checkbox.blockSignals(False)
+
+    def test_failed_change_reverts_the_switch_and_reports(self):
+        with patch("gui.SettingsDialog.QMessageBox") as box:
+            self.settings.start_on_boot_task_finished.emit(True, True, False, "denied")
+        self.assertFalse(self.dialog.start_on_boot_checkbox.isChecked())
+        box.warning.assert_called_once()
+
+    def test_stale_outcome_is_ignored(self):
+        with patch("gui.SettingsDialog.QMessageBox") as box:
+            self.settings.start_on_boot_task_finished.emit(False, True, False, "denied")
+        self.assertTrue(self.dialog.start_on_boot_checkbox.isChecked())
+        box.warning.assert_not_called()
 
 
 if __name__ == "__main__":
