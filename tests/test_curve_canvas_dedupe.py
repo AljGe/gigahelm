@@ -19,9 +19,14 @@ _APP = QApplication.instance() or QApplication([])
 
 from core.state import AppState  # noqa: E402
 from core.path_manager import PathManager  # noqa: E402
+from core.fan_trace import ChannelTrace, FanCycleTrace  # noqa: E402
 from gui.theme import ThemeManager  # noqa: E402
 from gui.lightweight_curve_canvas import LightweightCurveCanvas  # noqa: E402
-from config.settings import MAX_TEMP_C, DEFAULT_MIN_DISPLAY_TEMP_C, TEMP_READ_ERROR_VALUE  # noqa: E402
+from config.settings import (  # noqa: E402
+    MAX_TEMP_C, DEFAULT_MIN_DISPLAY_TEMP_C, TEMP_READ_ERROR_VALUE,
+    FAN_MODE_AUTO, FAN_MODE_BIOS,
+)
+from tools.localization import tr  # noqa: E402
 
 
 class _StubProfileManager:
@@ -177,6 +182,69 @@ class IndicatorChipTests(unittest.TestCase):
         self.canvas._cpu_ema_temp = TEMP_READ_ERROR_VALUE
         text = self.canvas._indicator_entries()[0][0]
         self.assertNotIn("EMA", text)
+
+
+class OverlayTests(unittest.TestCase):
+    """Applied-duty markers, hover probe and the full-axis curve preview."""
+
+    def setUp(self):
+        self.canvas = _make_canvas()
+        self.canvas.resize(600, 400)
+        self.canvas._update_plot_area()
+        self.canvas.state.set_applied_fan_mode(FAN_MODE_AUTO)
+
+    def _set_trace(self, cpu_applied, gpu_applied):
+        trace = FanCycleTrace(
+            mode=FAN_MODE_AUTO, split=True, gpu_asleep=False, ff_offset_c=0.0,
+            custom_speed_pct=None,
+            cpu=ChannelTrace(raw_temp=75.0, ctrl_temp=74.0, curve_pct=45,
+                             guard_pct=40, shaped_pct=45, target_pct=45,
+                             applied_pct=cpu_applied),
+            gpu=ChannelTrace(raw_temp=60.0, ctrl_temp=59.0, curve_pct=20,
+                             guard_pct=0, shaped_pct=20, target_pct=20,
+                             applied_pct=gpu_applied),
+        )
+        self.canvas.state.set_fan_cycle_trace(trace)
+
+    def test_applied_markers_use_the_effective_duty(self):
+        self._set_trace(cpu_applied=3, gpu_applied=30)
+        entries = self.canvas._applied_marker_entries()
+        self.assertEqual(len(entries), 2)
+        y_percent, text, color = entries[0]
+        self.assertEqual(y_percent, 25.0)  # 3 % reaches the EC as 25 %
+        self.assertEqual(text, f"CPU 25{tr('percent_unit')}")
+        self.assertEqual(entries[1][1], f"GPU 30{tr('percent_unit')}")
+
+    def test_markers_vanish_when_bios_owns_the_fans(self):
+        self._set_trace(cpu_applied=55, gpu_applied=44)
+        self.assertEqual(len(self.canvas._applied_marker_entries()), 2)
+        self.canvas.state.set_applied_fan_mode(FAN_MODE_BIOS)
+        self.assertEqual(self.canvas._applied_marker_entries(), [])
+
+    def test_probe_reports_both_channels_and_the_floor(self):
+        self.canvas.cpu_curve_data = [[40, 0], [70, 50]]
+        self.canvas.gpu_curve_data = [[40, 0], [70, 50]]
+        self.canvas._cpu_interpolator = None
+        self.canvas._gpu_interpolator = None
+        text = self.canvas._probe_text(60)
+        self.assertIn(f"CPU 33{tr('percent_unit')}", text)
+        self.assertIn(f"GPU 33{tr('percent_unit')}", text)
+        self.assertIn("floor 0", text)
+
+    def test_probe_is_silent_in_bios_mode(self):
+        self.canvas.state.set_applied_fan_mode(FAN_MODE_BIOS)
+        self.assertIsNone(self.canvas._probe_text(60))
+
+    def test_curve_polygon_spans_the_whole_axis(self):
+        # The preview line must reach both plot edges (PCHIP clamps flat
+        # outside the table), matching the controller's lookup.
+        self.canvas.cpu_curve_data = [[50, 0], [60, 25], [80, 50], [95, 80]]
+        self.canvas._cpu_interpolator = None
+        poly = self.canvas._create_curve_polygon(self.canvas.cpu_curve_data, 'cpu')
+        self.assertIsNotNone(poly)
+        plot = self.canvas._plot_area
+        self.assertAlmostEqual(poly.at(0).x(), plot.left(), places=3)
+        self.assertAlmostEqual(poly.at(poly.count() - 1).x(), plot.right(), places=3)
 
 
 if __name__ == "__main__":

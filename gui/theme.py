@@ -119,6 +119,15 @@ QLabel#cardDesc { font-size: 9pt; color: $text_muted; }
 QLabel#liveValue { font-size: 18pt; font-weight: 600; color: $text; }
 QLabel#liveLine { font-size: 9pt; color: $text_muted; }
 QLabel#legendLabel { font-size: 8pt; color: $text_muted; }
+QLabel#railTitle { font-size: 9pt; font-weight: 600; color: $text_muted; }
+QLabel#railModePill { font-size: 8pt; color: $text_muted; background: $surface_alt;
+    border: 1px solid $border; border-radius: 7px; padding: 2px 7px; }
+QFrame#railRow { background: $surface_alt; border: 1px solid $border; border-radius: 10px; }
+QLabel#railName { font-size: 8pt; font-weight: 600; color: $text_muted; }
+QLabel#railValue { font-size: 16pt; font-weight: 600; color: $text; }
+QLabel#railDetail { font-size: 8pt; color: $text_muted; }
+QLabel#railPill { font-size: 7pt; color: $text_muted; background: $surface;
+    border: 1px solid $border; border-radius: 6px; padding: 1px 6px; }
 
 QFrame#segmented { background: $surface_alt; border: 1px solid $border; border-radius: 9px; }
 QFrame#segmented QPushButton { background: transparent; border: none; border-radius: 7px;

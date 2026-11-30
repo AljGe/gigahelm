@@ -148,10 +148,32 @@ class GpuFooterTests(unittest.TestCase):
         self.dashboard._update_gpu_card_footer()
         self.assertEqual(self._footer(), f"1500{tr('rpm_unit')}")
 
-    def test_asleep_footer_untouched(self):
+    def test_update_footer_does_not_clobber_asleep_footer(self):
+        # A stale awake-path call must leave the asleep footer (RPM + label).
+        self.state.set_fan2_rpm(1700)
         self.state.set_gpu_asleep(True)
         self.dashboard._update_gpu_card_footer()
+        self.assertEqual(
+            self._footer(), f"1700{tr('rpm_unit')} · {tr('stat_gpu_asleep')}")
+
+    def test_asleep_footer_with_unknown_rpm_is_label_only(self):
+        self.state.set_fan2_rpm(RPM_READ_ERROR_VALUE)
+        self.state.set_gpu_asleep(True)
         self.assertEqual(self._footer(), tr("stat_gpu_asleep"))
+
+    def test_asleep_footer_keeps_fan_rpm(self):
+        # The EC still drives the GPU channel in D3cold: its RPM stays
+        # visible next to the state label.
+        self.state.set_fan2_rpm(1700)
+        self.state.set_gpu_asleep(True)
+        self.assertEqual(
+            self._footer(), f"1700{tr('rpm_unit')} · {tr('stat_gpu_asleep')}")
+
+    def test_asleep_rpm_change_updates_footer(self):
+        self.state.set_gpu_asleep(True)
+        self.state.set_fan2_rpm(1700)
+        self.assertEqual(
+            self._footer(), f"1700{tr('rpm_unit')} · {tr('stat_gpu_asleep')}")
 
     def test_rpm_error_footer(self):
         self.state.set_fan2_rpm(RPM_READ_ERROR_VALUE)

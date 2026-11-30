@@ -25,7 +25,7 @@ from core.fan_duty import effective_percent
 from tools.localization import tr
 from config.settings import (
     APP_NAME, APP_VERSION, MAX_TEMP_C, TEMP_READ_ERROR_VALUE, RPM_READ_ERROR_VALUE,
-    FAN_MODE_BIOS, FAN_MODE_UNKNOWN,
+    FAN_MODE_AUTO, FAN_MODE_BIOS, FAN_MODE_CUSTOM, FAN_MODE_UNKNOWN,
 )
 
 _TEMP_WARN_C = 70.0
@@ -132,8 +132,7 @@ class Dashboard(QWidget):
 
         self.state.applied_fan_speed_percent_changed.connect(self._update_fan_card)
         self.state.applied_fan_mode_changed.connect(self._update_fan_card)
-        self.state.auto_fan_target_speed_percent_changed.connect(self._update_fan_footer)
-        self.state.ec_fixed_fan_speed_raw_changed.connect(self._update_fan_footer)
+        self.state.applied_gpu_fan_percent_changed.connect(self._update_fan_footer)
 
         self.state.applied_charge_threshold_changed.connect(self._update_battery_value)
         self.state.applied_charge_policy_changed.connect(self._update_battery_value)
@@ -191,7 +190,7 @@ class Dashboard(QWidget):
             card.set_unit("")
             card.set_tone("muted")
             card.set_level(0.0)
-            card.set_footer(tr("stat_gpu_asleep"))
+            card.set_footer(self._asleep_footer())
             return
 
         if temp == TEMP_READ_ERROR_VALUE:
@@ -220,8 +219,26 @@ class Dashboard(QWidget):
     @Slot(int)
     def _on_fan2_rpm_changed(self, rpm: int) -> None:
         if self.state.get_gpu_asleep():
+            # The EC still drives this channel while the dGPU sleeps
+            # (twin_wake parks it, assist lifts it); its RPM must stay
+            # visible instead of freezing behind the "asleep" label.
+            self._update_temp_card(self.gpu_card, self.state.get_gpu_temp(),
+                                   asleep=True)
             return
         self._update_gpu_card_footer()
+
+    def _asleep_footer(self) -> str:
+        """Asleep footer: the GPU fan's live RPM plus the state label.
+
+        The GPU fan spins at 25-50 % with the dGPU in D3cold (twin wake
+        park + load assist), so hiding its RPM would hide a running fan.
+        Unknown RPM falls back to the bare label.
+        """
+        label = tr("stat_gpu_asleep")
+        rpm = self.state.get_fan2_rpm()
+        if rpm == RPM_READ_ERROR_VALUE:
+            return label
+        return f"{rpm}{tr('rpm_unit')} · {label}"
 
     def _update_gpu_card_footer(self) -> None:
         """GPU fan RPM plus NVML utilization when known (sleep guard may
@@ -266,12 +283,18 @@ class Dashboard(QWidget):
 
     @Slot()
     def _update_fan_footer(self, *_args) -> None:
-        raw_value = self.state.get_ec_fixed_fan_speed_raw()
-        raw = tr("value_not_available") if raw_value < 0 else str(raw_value)
+        """Per-channel duty line: the big value is the CPU channel, the
+        footer names both EC channels (the GPU one keeps spinning while the
+        dGPU sleeps). BIOS/unknown applies nothing, so there is no duty to
+        report and the footer stays empty."""
+        mode = self.state.get_applied_fan_mode()
+        if mode not in (FAN_MODE_AUTO, FAN_MODE_CUSTOM):
+            self.fan_card.set_footer("")
+            return
         self.fan_card.set_footer(tr(
             "stat_fan_footer_format",
-            target=effective_percent(self.state.get_auto_fan_target_speed_percent()),
-            raw=raw,
+            cpu=effective_percent(self.state.get_applied_fan_speed_percent()),
+            gpu=effective_percent(self.state.get_applied_gpu_fan_percent()),
         ))
 
     @Slot()

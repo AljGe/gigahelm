@@ -78,13 +78,15 @@ def fan_load_assist(cpu_target: int, gpu_target: int,
     points and the cooler channel is already spinning, the cooler channel
     is lifted to ``hot - margin``, capped at ``cool + max_rise`` and
     ``max_target``. The GPU-side airflow reaches the shared fin array, so
-    the assisted fan buys real headroom for the hot die - bursts then read
-    as two moderately boosted fans instead of one fan sweeping alone
-    through the whistle band. Upward-only: guard floors embedded in either
-    target are never undercut. A stopped cooler channel (effective 0)
-    stays stopped - waking it fires the 57-raw start surge, exactly what
-    silent mode must avoid. Floor-clamped parks count as spinning
-    (effective 25).
+    the assisted fan buys real headroom for the hot die: a CPU burst lands
+    as two fans sharing the load (e.g. 72 / 50 from the 25 % park) instead
+    of one fan sweeping alone while its twin idles at the park. Two blowers
+    at ~50 % move more air and read far quieter than one at 72 % (acoustic
+    power ~ duty^5). Upward-only: guard floors embedded in either target
+    are never undercut. A stopped cooler channel (effective 0) stays
+    stopped - waking it fires the 57-raw start surge, exactly what silent
+    mode must avoid (twin_wake owns that wake). Floor-clamped parks count as
+    spinning (effective 25).
     """
     cpu_effective = effective_percent(cpu_target)
     gpu_effective = effective_percent(gpu_target)

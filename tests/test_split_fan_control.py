@@ -133,14 +133,16 @@ class SplitFanCycleTests(unittest.TestCase):
             apply_params["cpu_duty_raw"], float(percent_to_raw(30)))
 
     def test_split_on_hot_gpu_channel_follows_gpu_curve(self):
-        # cpu 60 degC -> 40 %; gpu 70 degC -> 60 %: both spin, at own duties.
+        # cpu 60 degC -> 40 %; gpu 70 degC -> 60 %: both spin on their own
+        # curves, and the 20-point spread lets assist lift the cooler CPU
+        # channel to hot - margin (50). The pair is not mirrored.
         cfg = {"fan_mode": "auto", "cpu_fan_table": CURVE, "gpu_fan_table": CURVE,
                "gpu_power_feedforward": False, "split_fan_control": True}
         state, svc = self._make_service(dict(cfg))
         svc.wmi_interface = FakeWMI(cpu_temp=60.0, gpu_temp=70.0)
         self._run_cycle(svc)
         apply_params = svc.wmi_interface.applies[-1]
-        self.assertEqual(apply_params["cpu_duty_raw"], float(percent_to_raw(40)))
+        self.assertEqual(apply_params["cpu_duty_raw"], float(percent_to_raw(50)))
         self.assertEqual(apply_params["gpu_duty_raw"], float(percent_to_raw(60)))
         self.assertNotEqual(apply_params["cpu_duty_raw"],
                             apply_params["gpu_duty_raw"])
@@ -270,6 +272,77 @@ class RampShapingCycleTests(unittest.TestCase):
         run_one_cycle(svc)
         follow = svc.wmi_interface.applies[-1]
         self.assertEqual(follow["gpu_duty_raw"], float(percent_to_raw(10)))
+
+
+class FanCycleTraceTests(unittest.TestCase):
+    """The per-cycle trace the UI renders must report the real pipeline:
+    curve lookup, shaping deltas and the duty actually written."""
+
+    def test_split_trace_exposes_each_stage(self):
+        cfg = {"fan_mode": "auto", "cpu_fan_table": CURVE, "gpu_fan_table": CURVE,
+               "gpu_power_feedforward": False, "split_fan_control": True}
+        state, svc = make_cycle_service(self, dict(cfg))
+        svc.wmi_interface = FakeWMI(cpu_temp=60.0, gpu_temp=70.0)
+        run_one_cycle(svc)
+        trace = state.get_fan_cycle_trace()
+        self.assertIsNotNone(trace)
+        self.assertTrue(trace.split)
+        self.assertEqual(trace.mode, "auto")
+        self.assertEqual(trace.cpu.raw_temp, 60.0)
+        self.assertAlmostEqual(trace.cpu.ctrl_temp, 60.0)
+        self.assertEqual(trace.cpu.curve_pct, 40)
+        self.assertEqual(trace.gpu.curve_pct, 60)
+        self.assertEqual(trace.cpu.guard_pct, 0)
+        # 20-point spread: assist lifts the cool CPU channel to hot - margin.
+        self.assertEqual(trace.cpu.assist_delta, 10)
+        self.assertEqual(trace.cpu.shaped_pct, 50)
+        self.assertEqual(trace.cpu.target_pct, 50)
+        self.assertEqual(trace.cpu.applied_pct, 50)
+        self.assertEqual(trace.gpu.applied_pct, 60)
+        self.assertEqual(trace.ff_offset_c, 0.0)
+
+    def test_mirrored_trace_reports_one_duty(self):
+        cfg = {"fan_mode": "auto", "cpu_fan_table": CURVE, "gpu_fan_table": CURVE,
+               "gpu_power_feedforward": False, "split_fan_control": False}
+        state, svc = make_cycle_service(self, dict(cfg))
+        svc.wmi_interface = FakeWMI(cpu_temp=55.0, gpu_temp=40.0)
+        run_one_cycle(svc)
+        trace = state.get_fan_cycle_trace()
+        self.assertFalse(trace.split)
+        self.assertEqual(trace.cpu.applied_pct, trace.gpu.applied_pct)
+        self.assertEqual(trace.cpu.shaped_pct, trace.gpu.shaped_pct)
+        self.assertEqual(trace.cpu.assist_delta, 0)
+
+    def test_trace_is_republished_on_the_no_write_path(self):
+        # Second identical cycle skips the EC write (H4 gating) but the rail
+        # must still refresh with what the EC is running.
+        cfg = {"fan_mode": "auto", "cpu_fan_table": CURVE, "gpu_fan_table": CURVE,
+               "gpu_power_feedforward": False, "split_fan_control": True}
+        state, svc = make_cycle_service(self, dict(cfg))
+        svc.wmi_interface = FakeWMI(cpu_temp=60.0, gpu_temp=70.0)
+        run_one_cycle(svc)
+        writes = len(svc.wmi_interface.applies)
+        applied = state.get_fan_cycle_trace().cpu.applied_pct
+        state.set_fan_cycle_trace(None)  # prove the next publish is new
+        run_one_cycle(svc)
+        self.assertEqual(len(svc.wmi_interface.applies), writes)
+        trace = state.get_fan_cycle_trace()
+        self.assertIsNotNone(trace)
+        self.assertEqual(trace.cpu.applied_pct, applied)
+
+    def test_custom_trace_has_no_curve_lookup(self):
+        cfg = {"fan_mode": "custom", "custom_fan_speed": 57,
+               "cpu_fan_table": CURVE, "gpu_fan_table": CURVE,
+               "gpu_power_feedforward": False}
+        state, svc = make_cycle_service(self, dict(cfg))
+        svc.wmi_interface = FakeWMI(cpu_temp=60.0, gpu_temp=70.0)
+        run_one_cycle(svc)
+        trace = state.get_fan_cycle_trace()
+        self.assertEqual(trace.mode, "custom")
+        self.assertIsNone(trace.cpu.curve_pct)
+        self.assertIsNone(trace.gpu.curve_pct)
+        self.assertEqual(trace.custom_speed_pct, 57)
+        self.assertEqual(trace.cpu.applied_pct, 57)
 
 
 if __name__ == "__main__":

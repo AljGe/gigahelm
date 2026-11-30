@@ -16,6 +16,7 @@ from .auto_temp_controller import AutoTemperatureController
 from .state import AppState, ProfileState
 from .fan_duty import percent_to_raw, effective_percent
 from .fan_ramp import UP_STEP_PERCENT, next_fan_percent, next_target
+from .fan_trace import ChannelTrace, FanCycleTrace
 from .fan_target import (
     FAULT_TARGET_BOTH, FAULT_TARGET_ONE, guard_floor, select_fan_target,
     select_per_fan_targets,
@@ -84,7 +85,7 @@ class AppServices(QObject):
         self._last_wmi_recovery_attempt: float = 0.0
         self._cycle_in_flight = False
         self._cycles_since_flag_reassert = 0
-        self._pending_cycle: Optional[Dict[str, int]] = None
+        self._pending_cycle: Optional[Dict[str, Any]] = None
         self._mode_generation = 0
         self._cycle_generation = 0
         self._auto_target: Optional[int] = None
@@ -281,6 +282,7 @@ class AppServices(QObject):
                     self.state.set_applied_fan_mode(FAN_MODE_UNKNOWN)
                     self.state.set_applied_fan_speed_percent(INIT_APPLIED_PERCENTAGE)
                     self.state.set_applied_gpu_fan_percent(INIT_APPLIED_PERCENTAGE)
+                    self.state.set_fan_cycle_trace(None)
                 if on_done:
                     on_done(False)
                 return
@@ -288,6 +290,7 @@ class AppServices(QObject):
             self.state.set_is_fan_control_panel_enabled(False)
             self.state.set_applied_fan_speed_percent(INIT_APPLIED_PERCENTAGE)
             self.state.set_applied_gpu_fan_percent(INIT_APPLIED_PERCENTAGE)
+            self.state.set_fan_cycle_trace(None)
             self._write_last_mode_state(FAN_MODE_BIOS)
             if on_done:
                 on_done(True)
@@ -466,6 +469,7 @@ class AppServices(QObject):
                 self.auto_temp_controller.reset_state()
                 self.state.set_applied_fan_speed_percent(INIT_APPLIED_PERCENTAGE)
                 self.state.set_applied_gpu_fan_percent(INIT_APPLIED_PERCENTAGE)
+                self.state.set_fan_cycle_trace(None)
                 if not self.controller_timer.isActive():
                     self.controller_timer.start()
                 self.state.set_applied_fan_mode(FAN_MODE_AUTO)
@@ -500,6 +504,7 @@ class AppServices(QObject):
             self.state.set_applied_fan_mode(FAN_MODE_UNKNOWN)
             self.state.set_applied_fan_speed_percent(INIT_APPLIED_PERCENTAGE)
             self.state.set_applied_gpu_fan_percent(INIT_APPLIED_PERCENTAGE)
+            self.state.set_fan_cycle_trace(None)
 
     @Slot(int)
     def set_custom_fan_speed(self, speed: int):
@@ -731,6 +736,7 @@ class AppServices(QObject):
             if mode == FAN_MODE_CUSTOM:
                 cpu_base = gpu_base = 0
                 custom_speed = int(self._current_profile.get_custom_fan_speed())
+                ff_offset_c = 0.0
             else:
                 # NVML feed-forward: lift the GPU curve input by a power-based
                 # offset so the fan reacts while heat is still travelling to
@@ -746,6 +752,8 @@ class AppServices(QObject):
                 cpu_base = self.auto_temp_controller.cpu_curve_target(cpu_ctrl)
                 gpu_base = self.auto_temp_controller.gpu_curve_target(gpu_ff_temp)
                 custom_speed = 0
+                ff_offset_c = (float(gpu_ff_temp - gpu_ctrl)
+                               if gpu_ctrl != TEMP_READ_ERROR_VALUE else 0.0)
 
             # Guard floors key on RAW temps: the EMA lags load onset by a few
             # ticks, and a lagging floor let an under-floor duty through at
@@ -760,6 +768,10 @@ class AppServices(QObject):
             # mode keeps one slider driving both channels.
             split = (mode == FAN_MODE_AUTO) and bool(
                 self._current_profile.get_value("split_fan_control", True))
+            # Per-stage deltas for the UI pipeline trace: (0, 0) outside the
+            # stage's branch, and each stage is upward-only so the deltas are
+            # never negative. Capture only; nothing below reads them.
+            twin_delta = detune_delta = assist_delta = (0, 0)
             if split:
                 cpu_target, gpu_target = select_per_fan_targets(
                     mode, custom_speed, cpu_base, gpu_base,
@@ -772,11 +784,18 @@ class AppServices(QObject):
                 # parks past the blade-pass beat band; assist spreads
                 # one-sided bursts across both fans.
                 if self._current_profile.get_value("fan_twin_wake", True):
+                    before_cpu, before_gpu = cpu_target, gpu_target
                     cpu_target, gpu_target = twin_wake(cpu_target, gpu_target)
+                    twin_delta = (cpu_target - before_cpu, gpu_target - before_gpu)
                 if self._current_profile.get_value("anti_beat_detune", True):
+                    before_cpu, before_gpu = cpu_target, gpu_target
                     cpu_target, gpu_target = anti_beat_detune(cpu_target, gpu_target)
+                    detune_delta = (cpu_target - before_cpu, gpu_target - before_gpu)
                 if self._current_profile.get_value("fan_load_assist", True):
+                    before_cpu, before_gpu = cpu_target, gpu_target
                     cpu_target, gpu_target = fan_load_assist(cpu_target, gpu_target)
+                    assist_delta = (cpu_target - before_cpu, gpu_target - before_gpu)
+                shaped = (cpu_target, gpu_target)
                 cpu_target, self._zero_streak = next_target(
                     self._auto_target, cpu_target,
                     DEFAULT_TARGET_HYSTERESIS_PERCENT, self._zero_streak)
@@ -792,6 +811,7 @@ class AppServices(QObject):
                     cpu_temp, gpu_temp, gpu_asleep,
                     self._cpu_guard_floor, self._gpu_guard_floor,
                 )
+                shaped = (raw_target, raw_target)
                 if mode == FAN_MODE_AUTO:
                     target, self._zero_streak = next_target(
                         self._auto_target, raw_target,
@@ -853,10 +873,49 @@ class AppServices(QObject):
             changed = (percent != self.state.get_applied_fan_speed_percent()
                        or gpu_percent != self.state.get_applied_gpu_fan_percent())
             self._cycles_since_flag_reassert += 1
-            if changed or self._cycles_since_flag_reassert >= FLAG_REASSERT_EVERY_CYCLES:
+            will_write = (changed
+                          or self._cycles_since_flag_reassert >= FLAG_REASSERT_EVERY_CYCLES)
+            # The trace reports the applied duty, so on the skip path it
+            # carries what the EC is still running (identical to percent/
+            # gpu_percent there anyway) instead of a duty nobody wrote.
+            applied_cpu = (percent if will_write
+                           else self.state.get_applied_fan_speed_percent())
+            applied_gpu = (gpu_percent if will_write
+                           else self.state.get_applied_gpu_fan_percent())
+            trace = FanCycleTrace(
+                mode=mode, split=split, gpu_asleep=gpu_asleep,
+                ff_offset_c=ff_offset_c,
+                custom_speed_pct=custom_speed if mode == FAN_MODE_CUSTOM else None,
+                cpu=ChannelTrace(
+                    raw_temp=float(cpu_temp),
+                    ctrl_temp=None if mode == FAN_MODE_CUSTOM or cpu_bad else float(cpu_ctrl),
+                    curve_pct=None if mode == FAN_MODE_CUSTOM or cpu_bad else int(cpu_base),
+                    guard_pct=int(self._cpu_guard_floor),
+                    shaped_pct=int(shaped[0]),
+                    target_pct=int(target),
+                    applied_pct=int(applied_cpu),
+                    twin_wake_delta=int(twin_delta[0]),
+                    detune_delta=int(detune_delta[0]),
+                    assist_delta=int(assist_delta[0]),
+                ),
+                gpu=ChannelTrace(
+                    raw_temp=float(gpu_temp),
+                    ctrl_temp=None if mode == FAN_MODE_CUSTOM or gpu_bad else float(gpu_ctrl),
+                    curve_pct=None if mode == FAN_MODE_CUSTOM or gpu_bad else int(gpu_base),
+                    guard_pct=int(self._gpu_guard_floor),
+                    shaped_pct=int(shaped[1]),
+                    target_pct=int(gpu_target),
+                    applied_pct=int(applied_gpu),
+                    twin_wake_delta=int(twin_delta[1]),
+                    detune_delta=int(detune_delta[1]),
+                    assist_delta=int(assist_delta[1]),
+                ),
+            )
+            if will_write:
                 # H4：仅在占空比变化或 keepalive 到期时写 EC（reassert 同时重写占空比，双保险）。
                 self._pending_cycle = {"target": target, "percent": percent,
-                                       "gpu_target": gpu_target, "gpu_percent": gpu_percent}
+                                       "gpu_target": gpu_target, "gpu_percent": gpu_percent,
+                                       "trace": trace}
                 self.wmi_interface.submit_async(
                     WMIInternalSignal.APPLY_FAN_CONTROL,
                     {"cpu_duty_raw": float(percent_to_raw(percent)),
@@ -870,6 +929,7 @@ class AppServices(QObject):
             self._write_heartbeat()
             self._mark_loop_alive()
             self.state.set_auto_fan_target_speed_percent(target)
+            self.state.set_fan_cycle_trace(trace)
         except Exception as e:
             self._cycle_watchdog.stop()
             self._cycle_in_flight = False
@@ -960,6 +1020,7 @@ class AppServices(QObject):
         self.state.set_auto_fan_target_speed_percent(pending["target"])
         self.state.set_applied_fan_speed_percent(pending["percent"])
         self.state.set_applied_gpu_fan_percent(pending["gpu_percent"])
+        self.state.set_fan_cycle_trace(pending["trace"])
 
     def _on_cycle_failed(self, error: Exception):
         print(f"WMI operation failed in control cycle: {error}", file=sys.stderr)
@@ -967,6 +1028,8 @@ class AppServices(QObject):
         self.state.set_controller_status_message(tr("wmi_error"))
         self._reset_auto_state()
         self._reset_stall_state()
+        # A failed cycle produced no applied duty; do not leave stale numbers.
+        self.state.set_fan_cycle_trace(None)
         if self._is_ui_visible:
             self.state.set_cpu_temp(TEMP_READ_ERROR_VALUE)
             self.state.set_gpu_temp(TEMP_READ_ERROR_VALUE)

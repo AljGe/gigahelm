@@ -113,14 +113,18 @@ BATT_CPU_FAN_TABLE: List[List[int]] = [
 ]
 # Noise-first: never off (2026-11-29). Behind a 0-plateau the fans flipped
 # 0 <-> 30 % constantly at desktop use: bursts cross the spin-onset knee
-# every few seconds and each crossing is a start surge. The beat-free 30 %
-# park (raw 69) now holds from cold - below ~70 degC the fans sit still and
-# ignore bursts, then gentle rises; sits on the thermal-guard floors
-# (80->40, 85->60, 90->80). GPU table is the shared AC table (deep-copied per
-# profile by _default_profile, so no aliasing); in split mode twin_wake holds
-# the GPU fan at the 25 % floor whenever this curve spins, i.e. always.
+# every few seconds and each crossing is a start surge. A lone 30 % CPU fan
+# then swept 30 -> 72 -> 30 on every spike (guard floor at 88 degC), the
+# whoosh this baseline removes: 38-40 % on the CPU channel from cold, with
+# twin_wake parking the GPU twin at 25 % and fan_load_assist tracking it to
+# hot - 10 (50 % ceiling) - two steady blowers share the work instead of one
+# fan peaking, and the extra baseline airflow keeps short bursts below the
+# 85 degC guard knee. Above 78 it rises gently into the guard floors
+# (80->40, 85->60, 90->80), which the curve matches at 85/90. GPU table is
+# the shared AC table (deep-copied per profile by _default_profile, so no
+# aliasing).
 SILENT_CPU_FAN_TABLE: List[List[int]] = [
-    [50, 30], [70, 30], [80, 44], [85, 60], [90, 80], [95, 100],
+    [50, 38], [78, 40], [85, 60], [90, 80], [95, 100],
 ]
 
 
@@ -290,10 +294,16 @@ ANTI_BEAT_DETUNE_PERCENT: int = 4
 ANTI_BEAT_MAX_DUTY_PERCENT: int = 27
 # Load assist: lift the already-spinning cooler channel toward the hot one
 # (shared 5-heatpipe heatsink: GPU-side airflow cools the CPU fin section).
+# The pair tracks together (hot - margin, rise-capped, 55 % ceiling) instead
+# of one fan sweeping alone while the twin parks at 25 %: two blowers at
+# 45-50 % move more air and read far quieter than one at 72 % (acoustic
+# power ~ duty^5), and the extra airflow lands on the shared fin stack. The
+# ceiling must sit well above the 25 % park (rise 25 -> 50 from the park) or
+# the GPU channel keeps most of its airflow unused during a CPU burst.
 ASSIST_TRIGGER_SPREAD_PERCENT: int = 10
 ASSIST_MARGIN_PERCENT: int = 10
-ASSIST_MAX_RISE_PERCENT: int = 8
-ASSIST_MAX_TARGET_PERCENT: int = 40
+ASSIST_MAX_RISE_PERCENT: int = 25
+ASSIST_MAX_TARGET_PERCENT: int = 55
 # Twin wake: when one channel spins and its sibling is stopped (dGPU asleep
 # or its die below the curve knee), park the stopped channel at the 25 %
 # minimum-spin duty so the shared heatsink never runs on a lone fan. raw 57

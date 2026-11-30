@@ -15,19 +15,21 @@ class FanRampTests(unittest.TestCase):
     def test_spin_down_starts(self):
         self.assertEqual(next_fan_percent(40, 15), 40 - DOWN_STEP_PERCENT)
 
-    def test_spin_down_continues_by_five_until_target(self):
+    def test_spin_down_continues_by_two_until_target(self):
         applied = 35
         seen = []
         while applied != 15:
             applied = next_fan_percent(applied, 15)
             seen.append(applied)
-            if applied != 15:
-                self.assertEqual(applied % 5, 0)
-        self.assertEqual(seen, [30, 25, 20, 15])
+        self.assertEqual(seen, list(range(33, 14, -2)))
 
-    def test_small_drop_converges(self):
-        self.assertEqual(next_fan_percent(40, 36), 36)
-        self.assertEqual(next_fan_percent(60, 55), 55)
+    def test_small_drop_converges_in_steps(self):
+        # The step floor never parks a drop: each tick sheds DOWN_STEP.
+        self.assertEqual(next_fan_percent(40, 36), 40 - DOWN_STEP_PERCENT)
+        self.assertEqual(next_fan_percent(38, 36), 36)
+        self.assertEqual(next_fan_percent(60, 55), 60 - DOWN_STEP_PERCENT)
+        self.assertEqual(next_fan_percent(58, 55), 56)
+        self.assertEqual(next_fan_percent(57, 55), 55)
 
     def test_zero_target_always_reaches_zero(self):
         applied = 1
