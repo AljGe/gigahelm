@@ -108,6 +108,24 @@ Power-user shortcut workflow:
 2. Place them in Start Menu folders.
 3. Launch by name from PowerToys Command Palette for fast profile switching.
 
+### GPU idle helper (`--gpu-keeper`)
+
+`Gigahelm.exe --gpu-keeper` is a standalone, GUI-less mode: it holds one idle CUDA context so an Optimus dGPU stays in its low-power P8 state. It runs until the process is ended (no tray icon, no EC access, no GUI), and exits non-zero if the NVIDIA driver refuses the context.
+
+It is a *polite* client: every 10 s it asks NVML which other processes hold a GPU context and drops its own the moment one appears — while a model, a training run or a game is using the card the helper owns 0 MiB and is invisible to the driver — then re-creates the context ~10 s after the last real client exits. Measured with a 9 TFLOPS workload: helper idle at P8 12.7 W / 141 MiB → workload alone at P0 129 W → back to P8 13.3 W after it exits. A context killed by a driver restart (`nvidia-smi -r`), a TDR or a driver install is detected on the next poll and re-created. If NVML is unavailable it degrades to always-hold.
+
+Why it exists: on NVIDIA 621.x, when an Optimus dGPU drives no display and **no** client exists, the card never demotes — it sits at P0 with the memory clock at maximum (~32 W at 0 % utilisation, 0 MiB VRAM) instead of P8 / 210 MHz (~12.5 W). A live but idle client holds P8 indefinitely; the card snaps back to P0 within ~3 s of the last client exiting. NVML and `nvidia-smi` are not clients. Measured on an AORUS 15P YD (i7-11800H, RTX 3080 Laptop, driver 621.40).
+
+Trade-off: the card stays powered (D0) while the helper runs, so D3cold is impossible. That is only acceptable while the platform refuses D3cold anyway — measured on the reference machine, it never reaches P8 or D3 by itself, on AC *or* battery (AC: P0 / 1545 MHz / 7001 MHz, 32.7 W, 130 W limit; DC: P3 / 6001 MHz, ~20 W, 55 W limit), and the helper brings both rails to P8 (≈12.3 W AC, ≈11.8 W DC). Remove the helper once a driver demotes in the zero-client state on its own. Costs ~140 MiB VRAM and no CPU.
+
+Suggested logon task (windowed build, so no console flashes; no elevation prompt because the task itself runs with highest privileges):
+
+```
+schtasks /create /tn "GpuKeeper" /tr "\"C:\Tools\Gigahelm\Gigahelm.exe\" --gpu-keeper" /sc onlogon /rl highest
+```
+
+If your machine does reach D3cold on battery, also enable Task Scheduler's *"Stop if the computer switches to battery power"* so the helper stays off on DC.
+
 ### Scope of Application
 This application is primarily designed for **Gigabyte laptops** that expose fan and battery controls through their WMI interface. While it may work on other brands or models with similar WMI implementations, compatibility is not guaranteed. It is built for **Windows operating systems**.
 
