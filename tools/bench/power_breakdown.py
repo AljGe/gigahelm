@@ -72,24 +72,34 @@ def _open_wmi() -> "wmi.WMI":
     return wmi.WMI()
 
 
-def _battery(w: "wmi.WMI") -> Dict[str, Any]:
+def _open_wmi_root() -> "wmi.WMI":
+    """BatteryStatus / GB_WMIACPI_Get live in root\\WMI, not CIMV2."""
+    pythoncom.CoInitialize()
+    return wmi.WMI(namespace=r"root\WMI")
+
+
+def _battery(root: "wmi.WMI", cimv2: "wmi.WMI") -> Dict[str, Any]:
     try:
-        row = w.Win32_Battery()[0]
-        status = w.Win32_BatteryStatus()[0]
+        status = root.BatteryStatus()[0]
+        try:
+            percent = int(cimv2.Win32_Battery()[0].EstimatedChargeRemaining)
+        except Exception:
+            percent = None
         return {
             "online": bool(status.PowerOnline),
             "charging": bool(status.Charging),
             "remaining_mwh": int(status.RemainingCapacity),
             "rate_mw": int(status.DischargeRate or 0),
-            "percent": int(row.EstimatedChargeRemaining),
+            "percent": percent,
         }
     except Exception as exc:  # noqa: BLE001 - diagnostic tool
         return {"error": repr(exc)}
 
 
-def _ec() -> Optional[Any]:
+def _ec(root: Optional["wmi.WMI"] = None) -> Optional[Any]:
     try:
-        return wmi.WMI(namespace=r"root\WMI").GB_WMIACPI_Get()[0]
+        source = root if root is not None else _open_wmi_root()
+        return source.GB_WMIACPI_Get()[0]
     except Exception:
         return None
 
@@ -129,12 +139,18 @@ def _gpu() -> Dict[str, Any]:
         return {"error": repr(exc)}
 
 
-def _wait_for_unplug(w: "wmi.WMI", limit_s: float) -> bool:
+def _wait_for_unplug(root: "wmi.WMI", cimv2: "wmi.WMI", limit_s: float) -> bool:
     deadline = time.time() + limit_s
     dc_streak = 0
+    failures = 0
     while time.time() < deadline:
-        batt = _battery(w)
-        if batt.get("online"):
+        batt = _battery(root, cimv2)
+        if "error" in batt:
+            failures += 1
+            if failures > 30:
+                print(f"battery query keeps failing: {batt['error']}", flush=True)
+                return False
+        elif batt.get("online"):
             dc_streak = 0
         else:
             dc_streak += 1
@@ -153,19 +169,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--json", default=None)
     args = ap.parse_args(argv)
 
-    w = _open_wmi()
+    cimv2 = _open_wmi()
+    root = _open_wmi_root()
     if args.wait_unplug > 0:
         print(f"waiting up to {args.wait_unplug:.0f}s for the AC to be removed...",
               flush=True)
-        if not _wait_for_unplug(w, args.wait_unplug):
+        if not _wait_for_unplug(root, cimv2, args.wait_unplug):
             print("still on AC - nothing measured")
             return 2
 
-    ec = _ec()
+    ec = _ec(root)
     t0 = time.time()
     end = t0 + args.minutes * 60
-    first_batt = _battery(w)
-    prev_procs = _process_times(w)
+    first_batt = _battery(root, cimv2)
+    prev_procs = _process_times(cimv2)
     cpu_deltas: Dict[int, Dict[str, Any]] = {}
     samples: List[Dict[str, Any]] = []
     gpu_draws: List[float] = []
@@ -175,8 +192,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     while time.time() < end:
         time.sleep(max(5.0, args.interval))
-        now = _battery(w)
-        cur_procs = _process_times(w)
+        now = _battery(root, cimv2)
+        cur_procs = _process_times(cimv2)
         for pid, row in cur_procs.items():
             prev = prev_procs.get(pid)
             if prev:
@@ -203,10 +220,12 @@ def main(argv: Optional[List[str]] = None) -> int:
               f"gpu={g.get('power_w')}W", flush=True)
 
     elapsed_h = (time.time() - t0) / 3600.0
-    last_batt = _battery(w)
+    last_batt = _battery(root, cimv2)
     used_mwh = (first_batt.get("remaining_mwh", 0)
                 - last_batt.get("remaining_mwh", 0))
-    draw_w = used_mwh / elapsed_h if elapsed_h > 0 and used_mwh > 0 else 0.0
+    # mWh / h = mW, so divide by 1000 for watts (the first run printed 42562 W).
+    draw_w = (used_mwh / 1000.0 / elapsed_h
+              if elapsed_h > 0 and used_mwh > 0 else 0.0)
 
     report: Dict[str, Any] = {
         "minutes": round(elapsed_h * 60, 1),
