@@ -338,6 +338,15 @@ COMMAND_CLI_ACTION: int = 4
 # cycle - enumerating the storage namespace is a COM round-trip with a
 # visible cold start and shares nothing with the thermal path.
 SSD_HEALTH_POLL_INTERVAL_S: float = 24 * 60 * 60
+# GPU keeper supervision. The keeper holds the dGPU at P8; without it the card
+# latches P0 (~32 W at 0 % load) within ~3 s and nothing else brings it back -
+# Task Scheduler's own restart-on-failure did not fire on the reference
+# machine (2026-11-30), so the loop watches the P0 latch signature instead.
+# One NVML read a minute is cheap; the cooldown keeps a broken driver from
+# spawning a keeper every tick.
+GPU_KEEPER_WATCH_INTERVAL_MS: int = 60_000
+GPU_KEEPER_WATCH_FIRST_DELAY_MS: int = 45_000
+GPU_KEEPER_WATCH_COOLDOWN_S: float = 120.0
 # The hero row must not reflow when the first (asynchronous) reading lands,
 # so the card reserves this many drive lines from construction. Sized for the
 # reference machine's two internal NVMe drives; a third drive grows the card

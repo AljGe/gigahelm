@@ -26,10 +26,15 @@ from .thermal_guard import ThermalGuardWatchdog
 from .gpu_power import feedforward_offset
 from .noise_shaping import anti_beat_detune, fan_load_assist, twin_wake
 from .ssd_health import SsdHealthSampler
+from .gpu_supervisor import (
+    GpuKeeperSupervisor, keeper_task_state, read_gpu_nvml, start_keeper_task,
+)
 from tools.localization import tr
 from config.settings import (
     FAN_MODE_BIOS, FAN_MODE_AUTO, FAN_MODE_CUSTOM, FAN_MODE_UNKNOWN,
     SSD_HEALTH_POLL_INTERVAL_S,
+    GPU_KEEPER_WATCH_INTERVAL_MS, GPU_KEEPER_WATCH_FIRST_DELAY_MS,
+    GPU_KEEPER_WATCH_COOLDOWN_S,
     CHARGE_POLICY_CUSTOM, BATTERY_POLICY_CODES, BATTERY_CODE_POLICIES,
     CHARGE_POLICY_READ_ERROR_VALUE, CHARGE_THRESHOLD_READ_ERROR_VALUE,
     CHARGE_WATCH_INTERVAL_MS,
@@ -127,7 +132,34 @@ class AppServices(QObject):
         self._ssd_timer.setInterval(max(1, int(SSD_HEALTH_POLL_INTERVAL_S * 1000)))
         self._ssd_timer.timeout.connect(self._schedule_ssd_poll)
         self._ssd_timer.start()
-        QTimer.singleShot(8000, self._schedule_ssd_poll)
+        # First read shortly after launch; parented single-shot timer rather
+        # than QTimer.singleShot so a destroyed AppServices cannot leave a
+        # dangling callback behind (that crashed the offscreen test teardown).
+        self._ssd_first_timer = QTimer(self)
+        self._ssd_first_timer.setSingleShot(True)
+        self._ssd_first_timer.timeout.connect(self._schedule_ssd_poll)
+        self._ssd_first_timer.start(8000)
+        # GPU keeper supervision: the keeper holds the dGPU at P8 and nothing
+        # restarts it if it dies (Task Scheduler restart-on-failure did not
+        # fire, measured 2026-11-30). Watches the latch signature, not the
+        # process, so a keeper that never got a context is caught too.
+        self._gpu_supervisor = GpuKeeperSupervisor(
+            read_gpu=read_gpu_nvml,
+            start_task=start_keeper_task,
+            task_state=keeper_task_state,
+            log=self._log_control_event,
+            cooldown_s=GPU_KEEPER_WATCH_COOLDOWN_S,
+        )
+        self._gpu_supervisor_running = False
+        self._gpu_supervisor_timer = QTimer(self)
+        self._gpu_supervisor_timer.setInterval(GPU_KEEPER_WATCH_INTERVAL_MS)
+        self._gpu_supervisor_timer.timeout.connect(self._schedule_gpu_supervisor_check)
+        self._gpu_supervisor_timer.start()
+        self._gpu_supervisor_first_timer = QTimer(self)
+        self._gpu_supervisor_first_timer.setSingleShot(True)
+        self._gpu_supervisor_first_timer.timeout.connect(
+            self._schedule_gpu_supervisor_check)
+        self._gpu_supervisor_first_timer.start(GPU_KEEPER_WATCH_FIRST_DELAY_MS)
         # Monotonic timestamp of the last successful control cycle; read by
         # the thermal-guard thread (via _loop_alive_age_s) to stand down
         # while the loop itself is applying the guard floors.
@@ -277,6 +309,23 @@ class AppServices(QObject):
         if sample.warning:
             self.ssd_warning.emit(sample.warning)
 
+    # --------------------------------------------------------- gpu keeper ---
+    def _schedule_gpu_supervisor_check(self) -> None:
+        """Run one supervision pass off the GUI thread (NVML + schtasks I/O)."""
+        if self._gpu_supervisor_running or self._is_shutting_down:
+            return
+        threading.Thread(target=self._run_gpu_supervisor_check, daemon=True,
+                         name="GpuKeeperSupervisor").start()
+
+    def _run_gpu_supervisor_check(self) -> None:
+        self._gpu_supervisor_running = True
+        try:
+            self._gpu_supervisor.check()
+        except Exception as error:  # never let supervision break the loop
+            print(f"GPU keeper supervision failed: {error}", file=sys.stderr)
+        finally:
+            self._gpu_supervisor_running = False
+
     def shutdown(self):
         """执行优雅关机程序。崩溃紧急锁存后不再把风扇交还 BIOS。"""
         if self._is_shutting_down:
@@ -293,6 +342,7 @@ class AppServices(QObject):
         self._charge_watch_timer.stop()
         self._recovery_timer.stop()
         self._ssd_timer.stop()
+        self._gpu_supervisor_timer.stop()
         if self.state.get_applied_fan_mode() != FAN_MODE_BIOS and not self._fan_emergency_latched():
             print("Graceful exit: handing fan control back to BIOS...")
             try:
