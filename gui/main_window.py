@@ -13,6 +13,7 @@ from typing import Optional, Any, Dict
 from .qt import *
 from .dashboard import Dashboard
 from .custom_title_bar import CustomTitleBar
+from .SettingsDialog import SettingsDialog
 from .app_icon import load_app_icon
 from .theme import ThemeManager
 from core.state import AppState
@@ -132,16 +133,16 @@ class MainWindow(QMainWindow):
     def init_ui(self):
         self.setWindowTitle(tr("window_title"))
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
-        # Deliberately below the dashboard's layout minimum: on small screens
-        # Windows clamps the window anyway, and the scroll area below keeps
-        # every control reachable instead of clipping text.
-        self.setMinimumSize(720, 480)
+        # Wide enough for the two-column dashboard (its layout minimum is
+        # ~882 px); a narrower minimum turned the editor into a horizontally
+        # scrolling page. Height stays free: vertical scrolling is fine.
+        self.setMinimumSize(900, 480)
         main_container = QWidget()
         main_container.setObjectName("mainContainer")
         self.setCentralWidget(main_container)
         overall_layout = QVBoxLayout(main_container)
         overall_layout.setContentsMargins(0, 0, 0, 0); overall_layout.setSpacing(0)
-        self.title_bar = CustomTitleBar(self.state, self.settings_manager, self.theme, self)
+        self.title_bar = CustomTitleBar(self.state, self.theme, self)
         overall_layout.addWidget(self.title_bar)
         content_scroll = QScrollArea()
         content_scroll.setObjectName("contentWidget")
@@ -162,6 +163,7 @@ class MainWindow(QMainWindow):
         self.title_bar.minimize_button.clicked.connect(self.showMinimized)
         self.title_bar.maximize_button.clicked.connect(self._toggle_maximize)
         self.title_bar.close_button.clicked.connect(self.close)
+        self.title_bar.settings_requested.connect(self._open_settings)
 
         self.gui_tick.connect(self.app_services.on_gui_tick)
 
@@ -175,6 +177,13 @@ class MainWindow(QMainWindow):
         self.state.gui_update_interval_ms_changed.connect(self.gui_update_timer.setInterval)
         self.status_clear_timer.timeout.connect(self._clear_transient_status)
 
+    def _open_settings(self):
+        """One modal surface for every global preference."""
+        dialog = SettingsDialog(
+            self.state, self.settings_manager, self.theme, self)
+        dialog.exec()
+        dialog.deleteLater()
+
     def init_tray_icon(self):
         if not QSystemTrayIcon.isSystemTrayAvailable(): return
         self.tray_icon = QSystemTrayIcon(self)
@@ -183,17 +192,20 @@ class MainWindow(QMainWindow):
         self.tray_icon.setIcon(icon)
         self.tray_icon.setToolTip(tr("window_title"))
         tray_menu = QMenu(self)
-        show_hide_action = QAction(tr("tray_menu_show_hide"), self)
-        show_hide_action.triggered.connect(self.toggle_window_visibility)
+        self._show_hide_action = QAction(tr("tray_menu_show_hide"), self)
+        self._show_hide_action.triggered.connect(self.toggle_window_visibility)
         self._profiles_menu = QMenu(tr("tray_menu_profiles"), self)
         self._charge_menu = QMenu(tr("tray_menu_charge_limit"), self)
-        quit_action = QAction(tr("tray_menu_quit"), self)
-        quit_action.triggered.connect(self._request_quit)
-        tray_menu.addAction(show_hide_action)
+        self._settings_action = QAction(tr("tray_menu_settings"), self)
+        self._settings_action.triggered.connect(self._open_settings)
+        self._quit_action = QAction(tr("tray_menu_quit"), self)
+        self._quit_action.triggered.connect(self._request_quit)
+        tray_menu.addAction(self._show_hide_action)
         tray_menu.addMenu(self._profiles_menu)
         tray_menu.addMenu(self._charge_menu)
+        tray_menu.addAction(self._settings_action)
         tray_menu.addSeparator()
-        tray_menu.addAction(quit_action)
+        tray_menu.addAction(self._quit_action)
         self.tray_icon.setContextMenu(tray_menu)
         self.tray_icon.activated.connect(self.on_tray_icon_activated)
         self.state.profiles_list_changed.connect(lambda *_: self._rebuild_tray_profiles_menu())
@@ -223,6 +235,7 @@ class MainWindow(QMainWindow):
     _TRAY_CHARGE_THRESHOLDS = (60, 70, 80, 90, 100)
 
     def _build_tray_charge_menu(self):
+        self._charge_menu.clear()
         self._charge_actions = []
         entries = [(tr("mode_bios"), CHARGE_POLICY_BIOS, None)]
         for threshold in self._TRAY_CHARGE_THRESHOLDS:
@@ -330,9 +343,16 @@ class MainWindow(QMainWindow):
         self.title_bar.retranslate_ui()
         self.dashboard.retranslate_ui()
         if self.tray_icon and self.tray_icon.contextMenu():
-            actions = self.tray_icon.contextMenu().actions()
-            actions[0].setText(tr("tray_menu_show_hide"))
-            actions[-1].setText(tr("tray_menu_quit"))
+            self._show_hide_action.setText(tr("tray_menu_show_hide"))
+            self._settings_action.setText(tr("tray_menu_settings"))
+            self._quit_action.setText(tr("tray_menu_quit"))
+            if hasattr(self, "_profiles_menu"):
+                self._profiles_menu.setTitle(tr("tray_menu_profiles"))
+                self._rebuild_tray_profiles_menu()
+            if hasattr(self, "_charge_menu"):
+                self._charge_menu.setTitle(tr("tray_menu_charge_limit"))
+                self._build_tray_charge_menu()
+                self._mark_tray_charge_actions()
         self._update_status_bar(self.state.get_controller_status_message())
 
     def _start_gui_timer(self):

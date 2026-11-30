@@ -12,7 +12,7 @@ drop-in replacement for the retired Gigabyte Control Center panels.
 - **GPU Power Feed-Forward:** when `pynvml` is available, the dGPU's real power draw lifts the GPU fan curve input (30 W idle floor, 10 °C cap) so fans pre-spin during load ramps while heat is still travelling to the heatsink. The power reading is EMA-smoothed and, after an idle-skip resume, the offset eases in under a 3 °C cap for a few cycles so the fans never step off the floor duty in one write. No NVML / sleeping dGPU / transient read error → the EC temperature heuristic drives alone. Per-profile toggle `gpu_power_feedforward` (default on).
 - **Thermal Guardrails:** Even a deliberately quiet curve cannot drop below 40% at 80 °C, 60% at 85 °C, or 80% at 90 °C. RPM is watched for stalls and reported in the status bar.
 - **Battery Health Protection:** Extend your battery's lifespan by setting a custom charge limit (e.g., 80%). Ideal for users who are frequently plugged in. Health is computed from Windows full-charge / design capacity; the EC health value is a status code, not a percentage, and is never rendered as one.
-- **Charge Watch & Power-Source Automation:** a 60 s watch re-reads the EC's applied charge policy/limit and reapplies the profile's values when firmware drifts (sleep, EC reset, battery pull) — a dropped limit can no longer silently charge to 100 %. On AC attach/detach the app can switch to a bound profile automatically (Battery care card → "On AC use:" / "On battery use:"), and every resume re-verifies the charge state.
+- **Charge Watch & Power-Source Automation:** a 60 s watch re-reads the EC's applied charge policy/limit and reapplies the profile's values when firmware drifts (sleep, EC reset, battery pull) — a dropped limit can no longer silently charge to 100 %. On AC attach/detach the app can switch to a bound profile automatically (Settings → "Power-source profiles" → "On AC use:" / "On battery use:"), and every resume re-verifies the charge state.
 - **Tray Quick Actions & Thermal Alert:** the tray menu carries a Profiles submenu (switch with one click, checkmark on the active one) and a Charge limit submenu (BIOS / 60–100 %) using the same validate-notify path as the CLI. A sustained ≥95 °C excursion (12 s) raises a balloon once and re-arms after cooling below 90 °C.
 - **dGPU Sleep Guard:** the NVML power poll (feed-forward) never keeps the dedicated GPU out of D3cold. Measured on the reference machine: any NVML client activity pins an idle RTX 3080 at P0 (~31–34 W); with the app stopped the EC reports it powered down within 100 s. Three gates enforce this — no NVML calls while the EC reports the dGPU asleep, none while the active profile has feed-forward off, and an idle skip (stop polling once power sits at/below 40 W; resume on real load ≥65 °C die temp or a sleep/wake cycle). Profiles with feed-forward disabled therefore let the GPU sleep at idle by default. While the EC reports the dGPU asleep, the GPU temperature getters are re-probed every 3rd sweep (EC register reads never touch NVML), so a real wake is reflected within seconds instead of the previous ~12–20 s blind window.
 - **Curve Editor Undo/Redo:** ↶/↷ buttons on the curves card plus Ctrl+Z / Ctrl+Shift+Z. Every committed edit (drag, add, delete, reset) is undoable across interleaved CPU/GPU edits; history clears on profile switches.
@@ -39,11 +39,11 @@ Gigahelm is a lightweight yet powerful utility designed for Gigabyte laptops, of
 1.  **Download & Run:** Download the latest release from the Releases page. No installation is required.
 2.  **Administrator Privileges:** The application needs administrator rights to communicate with the hardware via WMI. It will automatically request elevation on startup if needed.
 3.  **User Interface:**
-    *   **Status cards:** A live row showing CPU/GPU temperature, fan output and battery charge limit, each with a level bar and a detail line (fan RPM, curve target, battery health).
+    *   **Status cards:** A live row showing CPU/GPU temperature, fan duty (CPU channel, with the GPU channel in the detail line) and the battery charge (the applied charge cap is a tick on the level bar and the detail line), each with a level bar.
     *   **Fan control card:**
         *   **BIOS:** Returns all fan control to the system's hardware/BIOS.
         *   **Auto:** Automatically adjusts fan speeds based on the active temperature curves.
-        *   **Custom:** Locks the fans to a fixed speed percentage set by the slider.
+        *   **Custom:** Locks the fans to a fixed speed percentage set by the slider. The Custom speed row always shows the value saved in the active profile, and explains inline when the slider is inactive.
     *   **Battery care card:**
         *   **BIOS:** Uses the manufacturer's default charging behavior (typically charges to 100%).
         *   **Custom:** Enforces the custom maximum charge threshold set by the slider (e.g., 60-100%).
@@ -51,23 +51,22 @@ Gigahelm is a lightweight yet powerful utility designed for Gigabyte laptops, of
         *   **CPU/GPU switch:** Toggle between viewing and editing the fan curve for each component.
         *   **Profile chips:** Manage your settings profiles.
             *   **Left-Click:** Activate a profile.
-            *   **Right-Click:** Open the actions menu — activate, save the current settings into that profile, or rename/delete it.
+            *   **Right-Click / ⋯ button:** Open the actions menu — activate, save the current settings into that profile, or rename/delete it. The ⋯ button does the same for the active profile.
         *   **"+" Button:** Create a new profile based on the currently active one.
         *   **Reset:** Resets the currently selected fan curve (CPU or GPU) to its default points.
-        *   **Curve Canvas:** The interactive graph for editing fan curves. Drag points to adjust the temperature-to-fan-speed mapping (points keep a 1 °C distance from their neighbours and stay inside the plot edges, so overlapping points can no longer occur). Double-click empty space to add a point, right-click a point to delete it.
-        *   **Legend:** Below the profile chips — CPU curve (blue), GPU curve (green), EMA operating point (hollow ring), safety floor (red dashes). The hollow ring marks the EMA-smoothed temperature the controller actually acts on; the dotted crosshairs show the raw sensor reading.
-    *   **Theme switch:** The button next to the language selector cycles System → Dark → Light, and the choice is remembered.
-    *   **Start on Boot:** The checkbox in the footer starts the application with Windows (via Task Scheduler).
-    *   **Action notifications:** The footer checkbox turns the profile/charge balloon confirmations on or off; fault and thermal alerts always show.
-    *   **UI refresh:** The footer combo sets how often the dashboard repaints temperatures and fan speeds (250 ms – 2 s, stored per profile).
+        *   **Curve Canvas:** The interactive graph for editing fan curves. Drag points to adjust the temperature-to-fan-speed mapping (points keep a 1 °C distance from their neighbours and stay inside the plot edges, so overlapping points can no longer occur). Double-click empty space to add a point; right-click a point to delete it. The line above the plot spells these gestures out.
+        *   **Legend:** Below the plot — CPU curve (blue), GPU curve (green), EMA operating point (hollow ring), safety floor (red dashes). The hollow ring marks the EMA-smoothed temperature the controller actually acts on; the dotted crosshairs show the raw sensor reading; the live CPU/GPU chips sit above the plot.
+    *   **Settings (⚙ in the title bar, or the tray menu):** one dialog for language, theme (System / Dark / Light, chosen directly), Start on Boot, action notifications, display refresh (Fast / Normal / Relaxed / Power saver) and the power-source profile bindings.
+    *   **Action notifications (Settings):** turns the profile/charge balloon confirmations on or off; fault and thermal alerts always show.
+    *   **Display refresh (Settings):** sets how often the dashboard repaints temperatures and fan speeds (250 ms – 2 s).
     *   **GPU power feed-forward:** The checkbox on the fan card (Auto mode) enables the NVML power-based early fan response; stored per profile.
-    *   **Language Selector:** Change the application's display language on the fly.
+    *   **Language (Settings):** change the application's display language on the fly.
 4.  **Tray Icon:** The application minimizes to the system tray to run unobtrusively in the background.
     *   **Left-Click/Double-Click:** Show or hide the main window.
-    *   **Right-Click:** Access a context menu to show/hide or quit the application.
+    *   **Right-Click:** Access a context menu to show/hide, open Settings or quit the application.
 
 ### Safety model and limits
-- **Control loop:** 1.5 s. Curve-driven speed-ups glide at 10 percentage points per tick, and if both channels would fire the 25 % minimum-spin start surge in the same tick the smaller starter is held back one tick — a burst reads as a ramp instead of two fans jumping in lockstep. Speed-downs are capped at 5 percentage points per tick. Thermal-guard and sensor-fault floors bypass the glide (headroom is never queued), and a channel's first cycle after a profile/mode switch or resume applies immediately; custom mode always jumps. Control decisions run on EMA-smoothed temperatures (raw values still feed the UI, hot-alert, and fault detection). A 2-point target hysteresis suppresses 1% sensor wobble; a raw target of 0 must persist 3 consecutive ticks before a running fan is released to off, so integer sensor noise at a curve knee cannot cycle the fans between full stop and the minimum-spin duty.
+- **Control loop:** 1.5 s. Curve-driven speed-ups glide at 10 percentage points per tick, and if both channels would fire the 25 % minimum-spin start surge in the same tick the smaller starter is held back one tick — a burst reads as a ramp instead of two fans jumping in lockstep. Speed-downs are capped at 2 percentage points per tick (a 72 % guard-floor burst glides back over ~30 s instead of 12 s, so a short spike no longer reads as a full whoosh cycle). Thermal-guard and sensor-fault floors bypass the glide (headroom is never queued), and a channel's first cycle after a profile/mode switch or resume applies immediately; custom mode always jumps. Control decisions run on EMA-smoothed temperatures (raw values still feed the UI, hot-alert, and fault detection). A 2-point target hysteresis suppresses 1% sensor wobble; a raw target of 0 must persist 3 consecutive ticks before a running fan is released to off, so integer sensor noise at a curve knee cannot cycle the fans between full stop and the minimum-spin duty.
 - **EC spin floor:** duty below raw 57 (25 %) stalls the fans, and every 1–24 % request maps onto that same 25 % duty. Curve points between 0 and 25 % are therefore fiction — shipped curves use only 0 or ≥ 25 %, and the UI displays the effective duty (a 15 % request shows as 25 %).
 - **Thermal guards:** at 80 °C the minimum duty is 40%, at 85 °C it is 60%, at 90 °C it is 80% — regardless of the curve. Engaged floors release only 3 °C below their engage threshold, so sensor noise at 80/85/90 °C cannot pump the fans; the independent watchdog thread mirrors the same rule.
 - **Watchdog:** `Gigahelm BIOS Revert Watchdog` is registered automatically and runs every minute. It reverts to BIOS when no instance is running or the app's `heartbeat.state` is older than 45 s. It skips `bios` and `emergency` states. Legacy `GFBC` watchdog tasks are removed on startup.
@@ -107,6 +106,24 @@ Power-user shortcut workflow:
 1. Create multiple `.lnk` shortcuts with different arguments.
 2. Place them in Start Menu folders.
 3. Launch by name from PowerToys Command Palette for fast profile switching.
+
+### GPU idle helper (`--gpu-keeper`)
+
+`Gigahelm.exe --gpu-keeper` is a standalone, GUI-less mode: it holds one idle CUDA context so an Optimus dGPU stays in its low-power P8 state. It runs until the process is ended (no tray icon, no EC access, no GUI), and exits non-zero if the NVIDIA driver refuses the context.
+
+It is a *polite* client: every 10 s it asks NVML which other processes hold a GPU context and drops its own the moment one appears — while a model, a training run or a game is using the card the helper owns 0 MiB and is invisible to the driver — then re-creates the context ~10 s after the last real client exits. Measured with a 9 TFLOPS workload: helper idle at P8 12.7 W / 141 MiB → workload alone at P0 129 W → back to P8 13.3 W after it exits. A context killed by a driver restart (`nvidia-smi -r`), a TDR or a driver install is detected on the next poll and re-created. If NVML is unavailable it degrades to always-hold.
+
+Why it exists: on NVIDIA 621.x, when an Optimus dGPU drives no display and **no** client exists, the card never demotes — it sits at P0 with the memory clock at maximum (~32 W at 0 % utilisation, 0 MiB VRAM) instead of P8 / 210 MHz (~12.5 W). A live but idle client holds P8 indefinitely; the card snaps back to P0 within ~3 s of the last client exiting. NVML and `nvidia-smi` are not clients. Measured on an AORUS 15P YD (i7-11800H, RTX 3080 Laptop, driver 621.40).
+
+Trade-off: the card stays powered (D0) while the helper runs, so D3cold is impossible. That is only acceptable while the platform refuses D3cold anyway — measured on the reference machine, it never reaches P8 or D3 by itself, on AC *or* battery (AC: P0 / 1545 MHz / 7001 MHz, 32.7 W, 130 W limit; DC: P3 / 6001 MHz, ~20 W, 55 W limit), and the helper brings both rails to P8 (≈12.3 W AC, ≈11.8 W DC). Remove the helper once a driver demotes in the zero-client state on its own. Costs ~140 MiB VRAM and no CPU.
+
+Suggested logon task (windowed build, so no console flashes; no elevation prompt because the task itself runs with highest privileges):
+
+```
+schtasks /create /tn "GpuKeeper" /tr "\"C:\Tools\Gigahelm\Gigahelm.exe\" --gpu-keeper" /sc onlogon /rl highest
+```
+
+If your machine does reach D3cold on battery, also enable Task Scheduler's *"Stop if the computer switches to battery power"* so the helper stays off on DC.
 
 ### Scope of Application
 This application is primarily designed for **Gigabyte laptops** that expose fan and battery controls through their WMI interface. While it may work on other brands or models with similar WMI implementations, compatibility is not guaranteed. It is built for **Windows operating systems**.

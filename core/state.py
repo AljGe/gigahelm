@@ -15,6 +15,7 @@ from config.settings import (
     TEMP_READ_ERROR_VALUE,
 )
 from core.interpolation import clip
+from core.fan_trace import FanCycleTrace
 from core.path_manager import PathManager
 
 
@@ -189,6 +190,9 @@ class AppState(QObject):
     applied_fan_mode_changed = Signal(str)
     applied_fan_speed_percent_changed = Signal(int)
     applied_gpu_fan_percent_changed = Signal(int)
+    # Full per-cycle pipeline trace (core.fan_trace.FanCycleTrace) or None
+    # when no cycle produced software control (BIOS, UNKNOWN, fault).
+    fan_cycle_trace_changed = Signal(object)
     auto_fan_target_speed_percent_changed = Signal(int)
     applied_charge_policy_changed = Signal(str)
     applied_charge_threshold_changed = Signal(int)
@@ -235,6 +239,7 @@ class AppState(QObject):
         self._applied_fan_mode: str = FAN_MODE_UNKNOWN
         self._applied_fan_speed_percent: int = 0
         self._applied_gpu_fan_percent: int = 0
+        self._fan_cycle_trace: Optional[FanCycleTrace] = None
         self._auto_fan_target_speed_percent: int = 0
         self._applied_charge_policy: str = "bios"
         self._applied_charge_threshold: int = -1
@@ -354,6 +359,10 @@ class AppState(QObject):
     def get_applied_gpu_fan_percent(self) -> int: return self._applied_gpu_fan_percent
     def set_applied_gpu_fan_percent(self, value: int): self._set_value('_applied_gpu_fan_percent', value, self.applied_gpu_fan_percent_changed)
     applied_gpu_fan_percent = Property(int, get_applied_gpu_fan_percent, set_applied_gpu_fan_percent, notify=applied_gpu_fan_percent_changed) # type: ignore
+
+    def get_fan_cycle_trace(self) -> Optional[FanCycleTrace]: return self._fan_cycle_trace
+    def set_fan_cycle_trace(self, value: Optional[FanCycleTrace]):
+        self._set_value('_fan_cycle_trace', value, self.fan_cycle_trace_changed)
 
     def get_auto_fan_target_speed_percent(self) -> int: return self._auto_fan_target_speed_percent
     def set_auto_fan_target_speed_percent(self, value: int): self._set_value('_auto_fan_target_speed_percent', value, self.auto_fan_target_speed_percent_changed)

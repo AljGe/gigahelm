@@ -67,6 +67,7 @@ if ($existing) {
 
 $ourPaths = @($install, $legacyInstall, $sourceRoot)
 $procs = @(Get-CimInstance Win32_Process -Filter "Name = 'Gigahelm.exe' OR Name = 'main.exe'" -ErrorAction SilentlyContinue)
+$killedPids = @()
 foreach ($proc in $procs) {
     $path = [string]$proc.ExecutablePath
     $cmd = [string]$proc.CommandLine
@@ -77,6 +78,7 @@ foreach ($proc in $procs) {
     if ($ours) {
         Write-Log "kill-pid=$($proc.ProcessId)"
         Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+        $killedPids += $proc.ProcessId
         continue
     }
     if (-not $path) {
@@ -86,6 +88,25 @@ foreach ($proc in $procs) {
     }
     Write-Log "foreign-process pid=$($proc.ProcessId) path=$path"
     exit 5
+}
+# A killed instance keeps its single-instance mutex until its last thread is
+# gone; a thread inside an EC/WMI call can hold it for seconds, and a new
+# instance launched meanwhile sees the mutex and exits silently (ROADMAP #6;
+# deploys 2026-11-29 11:03 and 11:21 lost their first launch 1.4 s after the
+# kill). Wait for the killed processes to be really gone and log how long
+# that took - the number is the evidence for or against the mutex theory.
+# Stop-Process keeps a handle on its victim, so an exited process still
+# shows up in Get-Process: exit, not listing, is the condition. A timeout is
+# logged, not fatal.
+foreach ($killedPid in $killedPids) {
+    $left = Get-Process -Id $killedPid -ErrorAction SilentlyContinue
+    if ($left) {
+        $killSw = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            if (-not $left.WaitForExit(20000)) { Write-Log "kill-wait-timeout pid=$killedPid" }
+        } catch { Write-Log "kill-wait-error pid=$killedPid $($_.Exception.Message)" }
+        Write-Log "kill-wait pid=$killedPid $($killSw.ElapsedMilliseconds)ms"
+    }
 }
 Start-Sleep -Seconds 1
 
@@ -159,57 +180,79 @@ Write-Log "register-task"
 if ($LASTEXITCODE -ne 0) { Write-Log "schtasks-failed"; exit 10 }
 
 Write-Log "start-task"
-Start-ScheduledTask -TaskName $taskName
-# Deploy race (ROADMAP #6): the previous instance may still be dying and
-# holding the single-instance mutex, so the new instance exits silently and
-# the deploy *looks* successful. Poll for the mutex; retry the start once.
-& $python -c @"
-import sys, time
-sys.path.insert(0, r'$sourceRoot')
-from tools.bios_watchdog import _instance_running
-deadline = time.time() + 20
-while time.time() < deadline:
-    if _instance_running():
-        sys.exit(0)
-    time.sleep(1)
-sys.exit(1)
-"@
-if ($LASTEXITCODE -ne 0) {
-    Write-Log "start-retry"
-    Start-ScheduledTask -TaskName $taskName
-    Start-Sleep -Seconds 8
-    & $python -c @"
-import sys
-sys.path.insert(0, r'$sourceRoot')
-from tools.bios_watchdog import _instance_running
-sys.exit(0 if _instance_running() else 1)
-"@
-    if ($LASTEXITCODE -ne 0) { Write-Log "start-verify-failed"; exit 11 }
-}
-Start-Sleep -Seconds 8
-
-# Probe race fix (2026-11-16 18:33 + 20:40 deploys): last_mode.state is only
-# rewritten once the new instance APPLIES its mode; the heartbeat appears at
-# init. Probing before the mode write reads the killed instance's leftover
-# and misclassifies the run (18:49 PASSed by luck, 20:40 FAILed on the same
-# timing). Gate on a fresh heartbeat AND a last_mode write newer than the
-# deploy start.
-$heart = Join-Path $install "heartbeat.state"
+# Mode-gate reference, stamped BEFORE the launch: the new instance applies
+# its profile mode seconds after start and writes last_mode.state right
+# then. Stamped after the settle sleeps it trailed a fast instance by ~9 s
+# (deploy 2026-11-29 10:55), so that write predated the stamp and the gate
+# below could never pass - mode-wait=stale on a healthy deploy.
 $startStamp = [DateTime]::Now
-$waited = 0
-while ($waited -lt 75) {
-    Start-Sleep -Seconds 3
-    $waited += 3
-    $hbFresh = (Test-Path $heart) -and ((([DateTime]::Now) - ([IO.File]::GetLastWriteTime($heart))).TotalSeconds -lt 10)
-    $modeFresh = (Test-Path $statePath) -and ([IO.File]::GetLastWriteTime($statePath) -ge $startStamp)
-    if ($hbFresh -and $modeFresh) { break }
+$heart = Join-Path $install "heartbeat.state"
+
+# Launch verification is the mode gate (probe race fix 2026-11-16): a fresh
+# heartbeat AND a last_mode write newer than the launch. Only the new
+# instance applying its mode satisfies it, and probing before that write
+# reads the killed instance's leftover and misclassifies the run. The
+# former mutex poll could not tell a dying instance (still holding the
+# single-instance mutex) from a live one, so a launch that exited silently
+# passed untested (deploy 2026-11-29 11:03: no app for 4 min, the probe
+# still printed PASS-BIOS). The first launch was lost again at 11:21 while
+# the relaunch took control, so: log whether the scheduler produced a
+# process at all (start-pid / start-no-process), then gate on the mode and
+# relaunch once if it does not pass. A redundant relaunch is harmless - the
+# single-instance check turns it into a reload for the live instance.
+function Wait-LaunchVisible([int]$Seconds) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
+        $new = @(Get-CimInstance Win32_Process -Filter "Name = '$exeName'" -ErrorAction SilentlyContinue | Where-Object { $_.CreationDate -ge $startStamp.AddSeconds(-1) })
+        if ($new.Count -gt 0) { Write-Log "start-pid=$($new[0].ProcessId) after $($sw.ElapsedMilliseconds)ms"; return $true }
+        Start-Sleep -Milliseconds 300
+    }
+    Write-Log "start-no-process after $($sw.ElapsedMilliseconds)ms"
+    return $false
 }
-if ($waited -ge 75) { Write-Log "mode-wait=stale" } else { Write-Log "mode-wait=$waited" }
+function Wait-ModeApplied([int]$Seconds) {
+    $waited = 0
+    while ($waited -lt $Seconds) {
+        Start-Sleep -Seconds 3
+        $waited += 3
+        $hbFresh = (Test-Path $heart) -and ((([DateTime]::Now) - ([IO.File]::GetLastWriteTime($heart))).TotalSeconds -lt 10)
+        $modeFresh = (Test-Path $statePath) -and ([IO.File]::GetLastWriteTime($statePath) -ge $startStamp)
+        if ($hbFresh -and $modeFresh) { return $waited }
+    }
+    return -1
+}
+Start-ScheduledTask -TaskName $taskName
+$launchSw = [Diagnostics.Stopwatch]::StartNew()
+$modeNow = ""
+if (Test-Path $statePath) { $modeNow = ([string](Get-Content $statePath -Raw)).Trim() }
+if ($modeNow -eq "emergency") {
+    # A relaunch after a crash keeps the 80% emergency latch and applies no
+    # profile mode until the user picks one - nothing for the gate to see,
+    # and a relaunch would force-apply the profile. The probe checks the
+    # latched state.
+    Write-Log "mode-wait=skipped (emergency latch)"
+} else {
+    $applied = $false
+    if (Wait-LaunchVisible 5) { $applied = (Wait-ModeApplied 15) -ge 0 }
+    if (-not $applied) {
+        Write-Log "start-retry"
+        Start-ScheduledTask -TaskName $taskName
+        if (Wait-LaunchVisible 5) { $applied = (Wait-ModeApplied 45) -ge 0 }
+    }
+    if ($applied) {
+        Write-Log "mode-wait=$([int][Math]::Floor($launchSw.Elapsed.TotalSeconds))"
+    } else {
+        Write-Log "mode-wait=stale: no instance took control after start + start-retry"
+        Write-Log "start-verify-failed"
+        exit 11
+    }
+}
 
 Write-Log "probe"
 & $python -c @"
 import os
 import sys
+import time
 sys.path.insert(0, r'$sourceRoot')
 import wmi
 from core.fan_duty import percent_to_raw
@@ -234,12 +277,6 @@ names = [
     'GetFixedFanStatus', 'GetAutoFanStatus', 'GetStepFanStatus',
     'GetFixedFanSpeed', 'GetChargePolicy', 'GetChargeStop',
 ]
-values = {}
-for name in names:
-    try:
-        values[name] = call(getter, name)
-    except Exception as exc:
-        values[name] = 'ERR:%s' % exc
 
 def decode_rpm_word(word):
     # Same rule as the app and tools decoder: raw word 0..8000 wins, else
@@ -256,18 +293,61 @@ def decode_rpm_word(word):
             return 0 if cand <= 50 else cand
     return -1
 
-for rpm_name in ('getRpm1', 'getRpm2'):
-    if rpm_name in values:
-        values[rpm_name] = decode_rpm_word(values[rpm_name])
-
-for name in names:
-    print('%s=%s' % (name, values[name]))
+def read_values():
+    values = {}
+    for name in names:
+        try:
+            values[name] = call(getter, name)
+        except Exception as exc:
+            values[name] = 'ERR:%s' % exc
+    for rpm_name in ('getRpm1', 'getRpm2'):
+        if rpm_name in values:
+            values[rpm_name] = decode_rpm_word(values[rpm_name])
+    return values
 
 def num(name):
     try:
         return float(values[name])
     except (TypeError, ValueError):
         return None
+
+mode_path = os.path.join(r'$install', 'last_mode.state')
+try:
+    with open(mode_path, encoding='utf-8') as handle:
+        mode = handle.read().strip()
+except OSError:
+    mode = ''
+
+# The app writes last_mode.state when it REQUESTS a mode; the EC switch
+# lands on its first control tick, a second or so later (deploy
+# 2026-11-29 11:22: FAIL-SOFTWARE 0.3 s after the write). Sample until the
+# EC follows the requested mode, then judge it.
+SETTLE_S = 15.0
+deadline = time.time() + SETTLE_S
+retries = 0
+while True:
+    values = read_values()
+    fixed = num('GetFixedFanStatus')
+    auto = num('GetAutoFanStatus')
+    step = num('GetStepFanStatus')
+    latched = fixed == 1 and auto == 0 and step == 0
+    if mode == 'bios':
+        follows = auto == 1 and fixed == 0
+    elif mode == 'emergency':
+        follows = True
+    else:
+        follows = latched
+    if follows or time.time() >= deadline:
+        break
+    retries += 1
+    print('probe: EC not in mode %s yet (fixed=%s auto=%s step=%s), retrying' % (mode, fixed, auto, step), file=sys.stderr)
+    time.sleep(2.0)
+speed = num('GetFixedFanSpeed')
+
+for name in names:
+    print('%s=%s' % (name, values[name]))
+if retries:
+    print('probe-retries=%d' % retries)
 
 temps = [num('getCpuTemp'), num('getGpuTemp1'), num('getGpuTemp2')]
 rpms = [num('getRpm1'), num('getRpm2')]
@@ -284,18 +364,6 @@ if hot and stalled:
     print('EMERGENCY')
     sys.exit(0)
 
-fixed = num('GetFixedFanStatus')
-auto = num('GetAutoFanStatus')
-step = num('GetStepFanStatus')
-speed = num('GetFixedFanSpeed')
-
-mode_path = os.path.join(r'$install', 'last_mode.state')
-try:
-    with open(mode_path, encoding='utf-8') as handle:
-        mode = handle.read().strip()
-except OSError:
-    mode = ''
-
 if mode == 'bios':
     if auto == 1 and fixed == 0:
         print('PASS-BIOS')
@@ -311,7 +379,6 @@ if mode == 'emergency':
     print('FAIL-EMERGENCY fixed=%s auto=%s speed=%s' % (fixed, auto, speed))
     sys.exit(1)
 
-latched = fixed == 1 and auto == 0 and step == 0
 raw_ok = speed == 0 or (speed is not None and 57 <= speed <= 227)
 if speed == 229 or (speed is not None and 1 <= speed <= 56) or not latched or not raw_ok:
     print('FAIL-SOFTWARE mode=%s fixed=%s auto=%s step=%s speed=%s' % (mode, fixed, auto, step, speed))

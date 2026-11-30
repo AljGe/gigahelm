@@ -87,11 +87,18 @@ class FanLoadAssistTests(unittest.TestCase):
         # hot - margin == cool -> nothing to assist.
         self.assertEqual(fan_load_assist(35, 25), (35, 25))
 
+    def test_park_twin_follows_hot_channel(self):
+        # The shipped scenario: CPU at 72 % with the GPU twin parked at 25
+        # -> the pair moves together at 72/50 instead of one fan peaking.
+        self.assertEqual(fan_load_assist(72, 25), (72, 50))
+
     def test_max_rise_cap(self):
-        self.assertEqual(fan_load_assist(60, 25), (60, 33))
+        # From the 25 % park the rise cap (25) binds below the ceiling.
+        self.assertEqual(fan_load_assist(80, 25), (80, 50))
 
     def test_max_target_cap(self):
-        self.assertEqual(fan_load_assist(52, 25), (52, 33))
+        # A cooler channel that already spins higher is ceiling-capped.
+        self.assertEqual(fan_load_assist(90, 35), (90, 55))
 
     def test_equal_targets_untouched(self):
         self.assertEqual(fan_load_assist(30, 30), (30, 30))
@@ -230,7 +237,7 @@ class ShapingCycleTests(unittest.TestCase):
 
     def test_one_sided_burst_gets_assisted(self):
         # cpu 70 degC -> 60 %, gpu 55 degC -> 30 %: the cool spinning GPU
-        # channel is lifted toward hot - margin (50), capped at +8 (38).
+        # channel is lifted to hot - margin (50), the pair sharing the load.
         state, svc = self._make_service(self._profile())
         svc.wmi_interface = FakeWMI(cpu_temp=70.0, gpu_temp=55.0)
         self._run_cycle(svc)
@@ -238,7 +245,7 @@ class ShapingCycleTests(unittest.TestCase):
         self.assertEqual(apply_params["cpu_duty_raw"],
                          float(percent_to_raw(60)))
         self.assertEqual(apply_params["gpu_duty_raw"],
-                         float(percent_to_raw(38)))
+                         float(percent_to_raw(50)))
 
     def test_assist_flag_off_keeps_curve_duties(self):
         state, svc = self._make_service(
@@ -280,7 +287,7 @@ class ShapingCycleTests(unittest.TestCase):
     def test_cold_gpu_die_wake_then_assisted(self):
         # cpu 70 -> 60 %, gpu 45 degC -> curve 0: twin wake parks the GPU
         # channel at the floor, then assist lifts the now-spinning channel
-        # toward hot - margin (50), capped at +8 (33).
+        # to hot - margin (50) - the pair shares the burst.
         state, svc = self._make_service(self._profile())
         svc.wmi_interface = FakeWMI(cpu_temp=70.0, gpu_temp=45.0)
         self._run_cycle(svc)
@@ -288,7 +295,7 @@ class ShapingCycleTests(unittest.TestCase):
         self.assertEqual(apply_params["cpu_duty_raw"],
                          float(percent_to_raw(60)))
         self.assertEqual(apply_params["gpu_duty_raw"],
-                         float(percent_to_raw(33)))
+                         float(percent_to_raw(50)))
 
     def test_mirrored_mode_not_shaped(self):
         state, svc = self._make_service(

@@ -96,9 +96,10 @@ DEFAULT_PROFILE_SETTINGS: Dict[str, Any] = {
 # EC floor rule: the AORUS 15P YD stalls below raw duty 57 (= 25 %), and
 # percent_to_raw maps every 1-24 % request onto that same 25 % duty, so curve
 # points between 0 and 25 are fiction - author every point as 0 or >= 30.
-# Whistle sweep 2026-11-18: park at 30 % (raw 69) - beat-free, stable; and
-# keep a 0-plateau up to ~2 degC below the spin-onset knee so idle temps map
-# to fan-off instead of lingering in the raw 57-62 beat zone.
+# Whistle sweep 2026-11-18: park at 30 % (raw 69) - beat-free, stable. The
+# Tuned tables keep a 0-plateau up to ~2 degC below the spin-onset knee so
+# idle temps map to fan-off instead of lingering in the raw 57-62 beat zone;
+# Silent is never off (see SILENT_CPU_FAN_TABLE).
 AC_CPU_FAN_TABLE: List[List[int]] = [
     [50, 0], [55, 0], [60, 0], [65, 0], [68, 30], [72, 35],
     [74, 45], [76, 60], [78, 75], [80, 85], [82, 88], [84, 90], [88, 95], [95, 95],
@@ -110,12 +111,20 @@ BATT_CPU_FAN_TABLE: List[List[int]] = [
     [50, 0], [58, 0], [60, 30], [63, 35], [66, 45], [70, 55], [73, 65],
     [75, 70], [77, 75], [80, 80], [83, 85], [86, 90], [90, 95], [95, 95],
 ]
-# Noise-first: the beat-free 30 % park (raw 69) as a flat plateau through the
-# ordinary desktop band, then gentle rises; sits on the thermal-guard floors
-# (80->40, 85->60, 90->80). GPU table is the shared AC table (deep-copied per
-# profile by _default_profile, so no aliasing).
+# Noise-first: never off (2026-11-29). Behind a 0-plateau the fans flipped
+# 0 <-> 30 % constantly at desktop use: bursts cross the spin-onset knee
+# every few seconds and each crossing is a start surge. A lone 30 % CPU fan
+# then swept 30 -> 72 -> 30 on every spike (guard floor at 88 degC), the
+# whoosh this baseline removes: 38-40 % on the CPU channel from cold, with
+# twin_wake parking the GPU twin at 25 % and fan_load_assist tracking it to
+# hot - 10 (50 % ceiling) - two steady blowers share the work instead of one
+# fan peaking, and the extra baseline airflow keeps short bursts below the
+# 85 degC guard knee. Above 78 it rises gently into the guard floors
+# (80->40, 85->60, 90->80), which the curve matches at 85/90. GPU table is
+# the shared AC table (deep-copied per profile by _default_profile, so no
+# aliasing).
 SILENT_CPU_FAN_TABLE: List[List[int]] = [
-    [50, 0], [58, 0], [60, 30], [70, 30], [80, 44], [85, 60], [90, 80], [95, 100],
+    [50, 38], [78, 40], [85, 60], [90, 80], [95, 100],
 ]
 
 
@@ -285,10 +294,16 @@ ANTI_BEAT_DETUNE_PERCENT: int = 4
 ANTI_BEAT_MAX_DUTY_PERCENT: int = 27
 # Load assist: lift the already-spinning cooler channel toward the hot one
 # (shared 5-heatpipe heatsink: GPU-side airflow cools the CPU fin section).
+# The pair tracks together (hot - margin, rise-capped, 55 % ceiling) instead
+# of one fan sweeping alone while the twin parks at 25 %: two blowers at
+# 45-50 % move more air and read far quieter than one at 72 % (acoustic
+# power ~ duty^5), and the extra airflow lands on the shared fin stack. The
+# ceiling must sit well above the 25 % park (rise 25 -> 50 from the park) or
+# the GPU channel keeps most of its airflow unused during a CPU burst.
 ASSIST_TRIGGER_SPREAD_PERCENT: int = 10
 ASSIST_MARGIN_PERCENT: int = 10
-ASSIST_MAX_RISE_PERCENT: int = 8
-ASSIST_MAX_TARGET_PERCENT: int = 40
+ASSIST_MAX_RISE_PERCENT: int = 25
+ASSIST_MAX_TARGET_PERCENT: int = 55
 # Twin wake: when one channel spins and its sibling is stopped (dGPU asleep
 # or its die below the curve knee), park the stopped channel at the 25 %
 # minimum-spin duty so the shared heatsink never runs on a lone fan. raw 57

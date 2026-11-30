@@ -8,13 +8,13 @@ the EC is currently applying plus the detail line (curve target / EC raw).
 
 from typing import Optional
 
-from .qt import QWidget, QCheckBox, QHBoxLayout, Slot, Qt
+from .qt import QWidget, QCheckBox, QLabel, QVBoxLayout, Slot, Qt
 from .base_control_panel import BaseControlPanel
 from .tooltip_manager import tooltip_manager
 from core.state import AppState
 from core.profile_manager import ProfileManager
-from core.fan_duty import effective_percent
-from config.settings import FAN_MODE_AUTO, FAN_MODE_CUSTOM, FAN_MODE_UNKNOWN
+from core.fan_duty import FAN_PERCENT_MIN_SPIN, effective_percent
+from config.settings import FAN_MODE_AUTO, FAN_MODE_CUSTOM
 from tools.localization import tr
 
 
@@ -37,47 +37,42 @@ class FanControlPanel(BaseControlPanel):
             "app_state_value_attr": "applied_fan_speed_percent",
             "mode_tooltip_key": "fan_mode_tooltip",
             "slider_tooltip_key": "custom_fan_speed_tooltip",
+            "disabled_hint_key": "custom_speed_disabled_hint",
             "is_fan_control": True,
         }
         super().__init__(config, state, profile_manager, parent)
 
     def _init_ui(self) -> None:
         super()._init_ui()
-        ff_row = QHBoxLayout()
-        ff_row.setContentsMargins(0, 0, 0, 0)
-        self.ff_checkbox = QCheckBox(tr("ff_checkbox_label"), self)
-        tooltip_manager.register(self.ff_checkbox, "ff_checkbox_tooltip")
-        ff_row.addWidget(self.ff_checkbox)
-        ff_row.addStretch(1)
-        self.layout().addLayout(ff_row)
-        split_row = QHBoxLayout()
-        split_row.setContentsMargins(0, 0, 0, 0)
+
+        self.advanced_header = QLabel(tr("advanced_options_label"), self)
+        self.advanced_header.setObjectName("groupHeader")
+        self.advanced_hint = QLabel("", self)
+        self.advanced_hint.setObjectName("groupHint")
+        self.advanced_hint.setWordWrap(True)
+
         self.split_checkbox = QCheckBox(tr("split_fan_checkbox_label"), self)
         tooltip_manager.register(self.split_checkbox, "split_fan_checkbox_tooltip")
-        split_row.addWidget(self.split_checkbox)
-        split_row.addStretch(1)
-        self.layout().addLayout(split_row)
+        self.ff_checkbox = QCheckBox(tr("ff_checkbox_label"), self)
+        tooltip_manager.register(self.ff_checkbox, "ff_checkbox_tooltip")
         self.detune_checkbox = QCheckBox(tr("detune_checkbox_label"), self)
         tooltip_manager.register(self.detune_checkbox, "detune_checkbox_tooltip")
-        detune_row = QHBoxLayout()
-        detune_row.setContentsMargins(0, 0, 0, 0)
-        detune_row.addWidget(self.detune_checkbox)
-        detune_row.addStretch(1)
-        self.layout().addLayout(detune_row)
         self.assist_checkbox = QCheckBox(tr("assist_checkbox_label"), self)
         tooltip_manager.register(self.assist_checkbox, "assist_checkbox_tooltip")
-        assist_row = QHBoxLayout()
-        assist_row.setContentsMargins(0, 0, 0, 0)
-        assist_row.addWidget(self.assist_checkbox)
-        assist_row.addStretch(1)
-        self.layout().addLayout(assist_row)
         self.twin_wake_checkbox = QCheckBox(tr("twin_wake_checkbox_label"), self)
         tooltip_manager.register(self.twin_wake_checkbox, "twin_wake_checkbox_tooltip")
-        twin_wake_row = QHBoxLayout()
-        twin_wake_row.setContentsMargins(0, 0, 0, 0)
-        twin_wake_row.addWidget(self.twin_wake_checkbox)
-        twin_wake_row.addStretch(1)
-        self.layout().addLayout(twin_wake_row)
+
+        self.layout().addSpacing(4)
+        self.layout().addWidget(self.advanced_header)
+        self.layout().addWidget(self.advanced_hint)
+        group = QVBoxLayout()
+        group.setContentsMargins(0, 0, 0, 0)
+        group.setSpacing(4)
+        for checkbox in (self.split_checkbox, self.ff_checkbox,
+                         self.detune_checkbox, self.assist_checkbox,
+                         self.twin_wake_checkbox):
+            group.addWidget(checkbox)
+        self.layout().addLayout(group)
 
     def _connect_live_signals(self) -> None:
         self.state.applied_fan_mode_changed.connect(self._on_live_changed)
@@ -196,44 +191,53 @@ class FanControlPanel(BaseControlPanel):
                 checkbox.setToolTip(tr("shaping_disabled_not_split"))
                 checkbox.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
 
+        # Inline reason instead of a tooltip-only one.
+        if not enabled:
+            hint = tr("advanced_hint_auto_only")
+        elif not self.split_checkbox.isChecked():
+            hint = tr("advanced_hint_split_only")
+        else:
+            hint = ""
+        self.advanced_hint.setText(hint)
+        self.advanced_hint.setVisible(bool(hint))
+
     def _on_live_changed(self, *_args) -> None:
         self._update_live_display()
 
     def _update_live_display(self) -> None:
+        """Detail line: what the controller is aiming for. The applied duty
+        lives on the hero tile and in the rail, not twice in one card."""
         if not self.state.get_is_fan_control_panel_enabled():
-            self.live_value_label.setText(tr("fan_unavailable_text"))
-            self.live_line_label.setText("")
+            self.live_line_label.setText(tr("fan_display_bios_format"))
             return
-
         mode = self.state.get_applied_fan_mode()
-        raw = self._optional_count(self.state.get_ec_fixed_fan_speed_raw())
         applied = self.state.get_applied_fan_speed_percent()
-
-        if mode == FAN_MODE_UNKNOWN:
-            self.live_value_label.setText(tr("fan_unavailable_text"))
+        if (mode not in (FAN_MODE_AUTO, FAN_MODE_CUSTOM)
+                or (self.state.get_fan_cycle_trace() is None and applied <= 0)):
             self.live_line_label.setText("")
             return
-
         if mode == FAN_MODE_AUTO:
-            self.live_value_label.setText(
-                f"{effective_percent(applied)}{tr('percent_unit')}")
             self.live_line_label.setText(tr(
                 "fan_display_auto_format",
-                target=effective_percent(self.state.get_auto_fan_target_speed_percent()),
-                raw=raw,
+                target=effective_percent(
+                    self.state.get_auto_fan_target_speed_percent()),
             ))
-        elif mode == FAN_MODE_CUSTOM:
-            # percent_to_raw clamps 1-24 % to the EC's 25 % minimum-spin
-            # duty; display the duty the fans actually get.
-            self.live_value_label.setText(
-                f"{effective_percent(applied)}{tr('percent_unit')}")
-            self.live_line_label.setText(tr("fan_display_custom_format", raw=raw))
         else:
-            self.live_value_label.setText(tr("mode_bios"))
-            self.live_line_label.setText(tr("fan_display_bios_format"))
+            self.live_line_label.setText(tr("fan_display_custom_format"))
+
+    def _normalize_value(self, value: int) -> int:
+        """Requests of 1-24 % reach the EC as the 25 % minimum-spin duty, so
+        the control snaps them instead of storing a speed the fans never get."""
+        if 0 < value < FAN_PERCENT_MIN_SPIN:
+            return FAN_PERCENT_MIN_SPIN
+        return value
 
     def retranslate_ui(self) -> None:
         super().retranslate_ui()
-        self.ff_checkbox.setText(tr("ff_checkbox_label"))
+        self.advanced_header.setText(tr("advanced_options_label"))
         self.split_checkbox.setText(tr("split_fan_checkbox_label"))
+        self.ff_checkbox.setText(tr("ff_checkbox_label"))
+        self.detune_checkbox.setText(tr("detune_checkbox_label"))
+        self.assist_checkbox.setText(tr("assist_checkbox_label"))
         self.twin_wake_checkbox.setText(tr("twin_wake_checkbox_label"))
+        self._apply_enablement()

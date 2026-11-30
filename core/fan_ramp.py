@@ -3,7 +3,7 @@
 
 The ramp is intentionally asymmetric: curve-driven speed-ups glide at
 UP_STEP_PERCENT per control tick (a burst reads as a ramp instead of one RPM
-jump), speed-downs are capped at 5 percentage points per tick, and a
+jump), speed-downs are capped at 2 percentage points per tick, and a
 safety floor above the applied duty bypasses the up-glide entirely.
 Callers pass ``up_step=None`` for the old jump-immediately behavior
 (custom mode, a channel's first cycle in a fresh control session).
@@ -22,7 +22,12 @@ ticks before a running fan is released to off.
 
 from typing import Optional, Tuple
 
-DOWN_STEP_PERCENT = 5
+# 2 %/tick (3 s) instead of 5: a 6 s burst at 88 degC writes the 72 % guard
+# floor and the old release shed it back to 34 % in 12 s - a ~20 s whoosh
+# cycle on every desktop burst. 2 %/tick turns the same release into a 30 s
+# glide. Only the descent is slowed; safety floors and the up-glide are
+# untouched.
+DOWN_STEP_PERCENT = 2
 UP_STEP_PERCENT = 10
 TARGET_HYSTERESIS_PERCENT = 2
 START_FROM_ZERO_PERCENT = 3

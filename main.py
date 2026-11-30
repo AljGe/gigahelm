@@ -63,6 +63,17 @@ except Exception as e:
 
 # --- 早退入口：GUI 导入前处理，避免看门狗每次启动都加载 Qt ---
 _EARLY_ARGS = set(sys.argv[1:])
+if "--gpu-keeper" in _EARLY_ARGS:
+    # Hold one idle CUDA context so the dGPU parks at P8 instead of latching
+    # P0 with zero clients (NVIDIA 621.x, see core/gpu_keeper.py). No admin
+    # needed, so this must run before the elevation gate below.
+    try:
+        from core.gpu_keeper import run_gpu_keeper
+        sys.exit(run_gpu_keeper())
+    except Exception as error:
+        print(f"gpu-keeper failed: {error!r}", file=sys.stderr)
+        sys.exit(1)
+
 if _EARLY_ARGS.intersection({"--revert-bios", "--emergency-fan"}):
     from tools.system_utils import is_admin, run_as_admin
     if os.name == "nt" and not is_admin():

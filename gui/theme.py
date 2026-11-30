@@ -38,8 +38,6 @@ class Palette:
     grid: str
     curve_cpu: str
     curve_gpu: str
-    dot_cpu: str
-    dot_gpu: str
 
 
 DARK_PALETTE = Palette(
@@ -48,7 +46,6 @@ DARK_PALETTE = Palette(
     border="#262F3B", border_strong="#364152", text="#E6EDF6", text_muted="#8E9AAB",
     accent="#2DD4BF", accent_text="#06211D", warn="#F0A83C", danger="#F05B5B",
     success="#5CD68A", grid="#2A3441", curve_cpu="#4CC2FF", curve_gpu="#A6E05C",
-    dot_cpu="#FF7B72", dot_gpu="#7EE787",
 )
 
 LIGHT_PALETTE = Palette(
@@ -57,7 +54,6 @@ LIGHT_PALETTE = Palette(
     border="#D8DFE9", border_strong="#B9C4D2", text="#12171F", text_muted="#5A6678",
     accent="#0E9F8E", accent_text="#FFFFFF", warn="#B45309", danger="#C62828",
     success="#1B7F3B", grid="#C9D2DE", curve_cpu="#0B72B5", curve_gpu="#4A7D12",
-    dot_cpu="#D14343", dot_gpu="#2E8B57",
 )
 
 PALETTES: Dict[str, Palette] = {"dark": DARK_PALETTE, "light": LIGHT_PALETTE}
@@ -99,11 +95,13 @@ QLabel#statusLabel[level="warn"] { color: $warn; }
 QLabel#statusLabel[level="error"] { color: $danger; }
 
 QPushButton#windowControlButton, QPushButton#windowControlButton_close,
-QPushButton#themeButton { background: transparent; border: none; border-radius: 8px; padding: 0; }
+QPushButton#iconGhostButton { background: transparent; border: none; border-radius: 8px; padding: 0; font-size: 12pt; }
 QPushButton#windowControlButton:hover, QPushButton#windowControlButton_close:hover,
-QPushButton#themeButton:hover { background: $hover; }
+QPushButton#iconGhostButton:hover { background: $hover; }
 QPushButton#windowControlButton:pressed, QPushButton#windowControlButton_close:pressed,
-QPushButton#themeButton:pressed { background: $surface_alt; }
+QPushButton#iconGhostButton:pressed { background: $surface_alt; }
+QPushButton#windowControlButton_close:hover { background: $danger; }
+QPushButton#iconGhostButton:focus { background: $hover; }
 
 QFrame#statCard, QFrame#card, QFrame#curveCard { background: $surface; border: 1px solid $border; border-radius: 12px; }
 QLabel#statCaption { font-size: 9pt; font-weight: 600; color: $text_muted; }
@@ -113,12 +111,24 @@ QLabel#statValue[tone="danger"] { color: $danger; }
 QLabel#statValue[tone="muted"] { color: $text_muted; }
 QLabel#statUnit { font-size: 11pt; font-weight: 500; color: $text_muted; }
 QLabel#statFooter { font-size: 9pt; color: $text_muted; }
+QLabel#subtleLabel { font-size: 9pt; color: $text_muted; }
+QLabel#groupHeader { font-size: 9pt; font-weight: 600; color: $text_muted; }
+QLabel#groupHint { font-size: 9pt; color: $text_muted; }
+QLabel#sectionHeader { font-size: 10pt; font-weight: 700; color: $text; }
 
 QLabel#cardTitle { font-size: 12pt; font-weight: 600; color: $text; }
 QLabel#cardDesc { font-size: 9pt; color: $text_muted; }
-QLabel#liveValue { font-size: 18pt; font-weight: 600; color: $text; }
 QLabel#liveLine { font-size: 9pt; color: $text_muted; }
-QLabel#legendLabel { font-size: 8pt; color: $text_muted; }
+QLabel#legendLabel { font-size: 9pt; color: $text_muted; }
+QLabel#railTitle { font-size: 9pt; font-weight: 600; color: $text_muted; }
+QLabel#railModePill { font-size: 9pt; color: $text_muted; background: $surface_alt;
+    border: 1px solid $border; border-radius: 7px; padding: 2px 7px; }
+QFrame#railRow { background: $surface_alt; border: 1px solid $border; border-radius: 10px; }
+QLabel#railName { font-size: 9pt; font-weight: 600; color: $text_muted; }
+QLabel#railValue { font-size: 16pt; font-weight: 600; color: $text; }
+QLabel#railDetail { font-size: 9pt; color: $text_muted; }
+QLabel#railPill { font-size: 9pt; color: $text_muted; background: $surface;
+    border: 1px solid $border; border-radius: 6px; padding: 1px 6px; }
 
 QFrame#segmented { background: $surface_alt; border: 1px solid $border; border-radius: 9px; }
 QFrame#segmented QPushButton { background: transparent; border: none; border-radius: 7px;
@@ -126,7 +136,7 @@ QFrame#segmented QPushButton { background: transparent; border: none; border-rad
 QFrame#segmented QPushButton:hover { color: $text; }
 QFrame#segmented QPushButton:checked { background: $accent; color: $accent_text; }
 QFrame#segmented QPushButton:focus { color: $text; }
-QFrame#segmented QPushButton:disabled { color: $border_strong; }
+QFrame#segmented QPushButton:disabled { color: $text_muted; }
 
 QPushButton { background: $surface_alt; color: $text; border: 1px solid $border;
     border-radius: 8px; padding: 6px 12px; }
@@ -165,11 +175,14 @@ QComboBox::drop-down { width: 18px; border: none; }
 QComboBox QAbstractItemView { background: $surface; border: 1px solid $border; border-radius: 8px;
     padding: 4px; outline: none; selection-background-color: $accent; selection-color: $accent_text; }
 
-QCheckBox { spacing: 8px; font-size: 9pt; color: $text_muted; }
+QCheckBox { spacing: 8px; font-size: 9pt; color: $text; }
+QCheckBox:disabled { color: $text_muted; }
 QCheckBox::indicator { width: 16px; height: 16px; border-radius: 5px;
     border: 1px solid $border_strong; background: $surface_alt; }
 QCheckBox::indicator:hover { border-color: $accent; }
 QCheckBox::indicator:checked { background: $accent; border-color: $accent; }
+QCheckBox::indicator:disabled { border-color: $border; background: $surface_alt; }
+QCheckBox::indicator:checked:disabled { border-color: $border_strong; background: $border_strong; }
 
 QToolTip { background: $surface; color: $text; border: 1px solid $border_strong;
     border-radius: 6px; padding: 6px 8px; font-size: 9pt; }
@@ -198,9 +211,6 @@ def apply_app_font(app: QApplication) -> None:
     candidates = ("Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", app.font().family())
     family = next((name for name in candidates if name in installed), app.font().family())
     app.setFont(QFont(family, 10))
-
-
-_MODE_CYCLE = (THEME_MODE_SYSTEM, THEME_MODE_DARK, THEME_MODE_LIGHT)
 
 
 class ThemeManager(QObject):
@@ -244,15 +254,6 @@ class ThemeManager(QObject):
             return
         self._palette_cache.pop(THEME_MODE_SYSTEM, None)
         self._settings_manager.set_theme_mode(mode)
-
-    def cycle(self) -> None:
-        """Advance system -> dark -> light -> system."""
-        current = self.mode()
-        try:
-            index = _MODE_CYCLE.index(current)
-        except ValueError:
-            index = 0
-        self.set_mode(_MODE_CYCLE[(index + 1) % len(_MODE_CYCLE)])
 
     def refresh(self) -> None:
         """Re-resolve the system palette and announce the new theme."""

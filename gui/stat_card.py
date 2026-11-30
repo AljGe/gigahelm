@@ -18,16 +18,52 @@ from tools.localization import tr
 _TONE_COLORS = ("normal", "warn", "danger", "muted")
 
 
+class _ElidedLabel(QLabel):
+    """One-line label that elides to its own width once it is on screen."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._full_text = ""
+
+    def setFullText(self, text: str) -> None:
+        self._full_text = text
+        self._apply()
+
+    def fullText(self) -> str:
+        return self._full_text
+
+    def _apply(self) -> None:
+        text = self._full_text
+        width = self.width()
+        if self.isVisible() and width > 20:
+            metrics = self.fontMetrics()
+            if metrics.horizontalAdvance(text) > width:
+                text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
+        if self.text() != text:
+            super().setText(text)
+        self.setToolTip(text if text != self._full_text else "")
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._apply()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._apply()
+
+
 class StatCard(QFrame):
     """Caption, big value plus unit, level bar and a footer line."""
 
-    HEIGHT = 112
+    MIN_HEIGHT = 112
 
     def __init__(self, caption_key: str, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("statCard")
-        self.setFixedHeight(self.HEIGHT)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        # The layout's preferred height is ~123 px at the shipped fonts; a
+        # fixed 112 left zero slack and clipped on any font substitution.
+        self.setMinimumHeight(self.MIN_HEIGHT)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.caption_key = caption_key
         self._tone = "normal"
         self._palette: Optional[Palette] = None
@@ -56,7 +92,7 @@ class StatCard(QFrame):
         self.level_bar = LevelBar(self)
         layout.addWidget(self.level_bar)
 
-        self.footer_label = QLabel("", self)
+        self.footer_label = _ElidedLabel(self)
         self.footer_label.setObjectName("statFooter")
         layout.addWidget(self.footer_label)
         layout.addStretch(1)
@@ -76,9 +112,8 @@ class StatCard(QFrame):
             self.unit_label.setText(text)
 
     def set_footer(self, text: str) -> None:
-        """Set the muted line under the bar."""
-        if self.footer_label.text() != text:
-            self.footer_label.setText(text)
+        """Set the muted line under the bar (elided to the tile width)."""
+        self.footer_label.setFullText(text)
 
     def set_tone(self, tone: str) -> None:
         """Switch the value colour between normal, warn, danger and muted."""
@@ -92,12 +127,13 @@ class StatCard(QFrame):
         self._refresh_level_colors()
 
     def set_level(self, level: Optional[float]) -> None:
-        """Show a fraction on the level bar, or hide the bar for `None`."""
-        if level is None:
-            self.level_bar.setVisible(False)
-            return
-        self.level_bar.setVisible(True)
+        """Show a fraction on the level bar; `None` leaves the empty track so
+        the footer does not jump while a value is unknown."""
         self.level_bar.set_level(level)
+
+    def set_marker(self, level: Optional[float]) -> None:
+        """Mark a second fraction on the bar (the battery charge cap)."""
+        self.level_bar.set_marker(level)
 
     def apply_theme(self, palette: Palette) -> None:
         """Re-tint the level bar for the active palette."""
@@ -114,3 +150,4 @@ class StatCard(QFrame):
             "muted": self._palette.text_muted,
         }[self._tone]
         self.level_bar.set_colors(self._palette.surface_alt, fill)
+        self.level_bar.set_marker_colors(self._palette.surface, self._palette.text)
