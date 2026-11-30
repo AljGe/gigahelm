@@ -74,6 +74,19 @@ if "--gpu-keeper" in _EARLY_ARGS:
         print(f"gpu-keeper failed: {error!r}", file=sys.stderr)
         sys.exit(1)
 
+if _EARLY_ARGS.intersection({"--gpu-battery", "--gpu-on"}):
+    # Device state changes need admin (Disable-PnpDevice); the GpuBattery
+    # logon task already carries Highest, so this only matters for manual runs.
+    from tools.system_utils import is_admin, run_as_admin
+    if os.name == "nt" and not is_admin():
+        run_as_admin(EXECUTABLE_PATH, BASE_DIR)
+        sys.exit(1)
+
+    from core.gpu_battery import run_battery_mode, run_force_on
+    if "--gpu-on" in _EARLY_ARGS:
+        sys.exit(run_force_on())
+    sys.exit(run_battery_mode())
+
 if _EARLY_ARGS.intersection({"--revert-bios", "--emergency-fan"}):
     from tools.system_utils import is_admin, run_as_admin
     if os.name == "nt" and not is_admin():

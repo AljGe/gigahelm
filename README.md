@@ -125,6 +125,23 @@ schtasks /create /tn "GpuKeeper" /tr "\"C:\Tools\Gigahelm\Gigahelm.exe\" --gpu-k
 
 If your machine does reach D3cold on battery, also enable Task Scheduler's *"Stop if the computer switches to battery power"* so the helper stays off on DC.
 
+### GPU battery mode (`--gpu-battery`)
+
+`Gigahelm.exe --gpu-battery` is a second GUI-less mode: it follows the power source and disables the dGPU PCI device while the machine runs on battery, so the card costs **0 W** instead of the 11-17 W it draws in P8 (30-33 W when the P0 latch is active). Plugging back in re-enables the device, then starts the `GpuKeeper` task and waits for `P8` before logging success; the keeper is stopped before the device disappears and only started after it is back, because a keeper started while the device is absent never creates a CUDA context.
+
+Guard: while a second desktop-attached display exists the device stays enabled - its HDMI/mini-DP connectors are wired to the dGPU and cannot report a hot-plug once the device is off the bus. Consequence: plugging a monitor in *while* on battery does nothing. `Gigahelm.exe --gpu-on` forces the enabled state once (device + keeper) and is the escape hatch for that case; unplugging afterwards disables it again on the next power transition.
+
+The power source is debounced over 3 samples (2 s apart) because the EC reports spurious transitions; a flapping source never thrashes the device. Needs elevation (`Disable-PnpDevice` level), which the logon task below provides. Leaves the device enabled when the loop stops.
+
+Suggested logon task with the battery settings that schtasks' CLI cannot set:
+
+```powershell
+$action  = New-ScheduledTaskAction -Execute 'C:\Tools\Gigahelm\Gigahelm.exe' -Argument '--gpu-battery'
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+$set     = New-ScheduledTaskSettingsSet -DisallowStartIfOnBatteries:$false -StopIfGoingOnBatteries:$false -ExecutionTimeLimit 0 -AllowStartIfOnBatteries
+Register-ScheduledTask -TaskName 'GpuBattery' -Action $action -Trigger $trigger -Settings $set -RunLevel Highest -Force
+```
+
 ### Scope of Application
 This application is primarily designed for **Gigabyte laptops** that expose fan and battery controls through their WMI interface. While it may work on other brands or models with similar WMI implementations, compatibility is not guaranteed. It is built for **Windows operating systems**.
 
