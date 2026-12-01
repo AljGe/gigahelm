@@ -127,9 +127,9 @@ QPushButton:checked { background: $accent; color: $accent_text; border-color: $a
 QPushButton:disabled { color: $text_muted; }
 /* Keyboard focus must be visible: QSS styling drops the native focus rect. */
 QPushButton:focus { border-color: $accent; }
-QPushButton#profileChip { border-radius: 12px; padding: 4px 12px; font-size: 9pt; color: $text_muted; }
-QPushButton#profileChip:checked { background: $accent; color: $accent_text; border-color: $accent; font-weight: 600; }
-QPushButton#addProfileButton { border-radius: 12px; padding: 5px 14px; font-size: 11pt; color: $text_muted; }
+QPushButton#profileChip { border-radius: 12px; padding: 4px 10px; font-size: 9pt; color: $text_muted; }
+QPushButton#profileChip:checked { background: $accent; color: $accent_text; border-color: $accent; }
+QPushButton#addProfileButton { border-radius: 12px; padding: 4px 12px; font-size: 11pt; color: $text_muted; }
 QPushButton#resetCurveButton { background: transparent; color: $text_muted; }
 QPushButton#resetCurveButton:hover { color: $warn; border-color: $warn; }
 QPushButton#dangerButton { color: $danger; }
@@ -183,10 +183,10 @@ QFrame#curveCard { background: $surface; border: 1px solid $border; border-radiu
 QFrame#plotPanel { background: $surface; border: 1px solid $border_strong; border-radius: 10px; }
 QLabel#plotCaption { font-size: 9pt; font-weight: 600; color: $text_muted; }
 QLabel#readoutName { font-size: 9pt; font-weight: 600; color: $text_muted; }
-QLabel#readoutValue { font-size: 9pt; color: $text; }
+QLabel#readoutValue { font-size: 10pt; color: $text; }
 QFrame#systemStrip { background: $surface; border: 1px solid $border; border-radius: 12px; }
 QLabel#stripCaption { font-size: 9pt; font-weight: 600; color: $text_muted; }
-QLabel#stripValue { font-size: 18pt; font-weight: 600; color: $text; }
+QLabel#stripValue { font-size: 16pt; font-weight: 600; color: $text; }
 QLabel#stripUnit { font-size: 10pt; color: $text_muted; }
 QLabel#stripSecondary { font-size: 9pt; color: $text_muted; }
 QPushButton#headerGhostButton { background: transparent; color: $text_muted; border: 1px solid transparent; }
@@ -194,6 +194,13 @@ QPushButton#headerGhostButton:hover { color: $text; border-color: $border; }
 QPushButton#headerGhostButton:checked { color: $text; border-color: $border_strong; }
 QFrame#segmented QPushButton[variant="cpu"]:checked { background: $curve_cpu; color: $surface; border-color: $curve_cpu; }
 QFrame#segmented QPushButton[variant="gpu"]:checked { background: $curve_gpu; color: $surface; border-color: $curve_gpu; }
+QScrollBar:vertical { background: $bg; width: 10px; margin: 0; }
+QScrollBar:horizontal { background: $bg; height: 10px; margin: 0; }
+QScrollBar::handle:vertical { background: $border_strong; border-radius: 5px; min-height: 24px; }
+QScrollBar::handle:horizontal { background: $border_strong; border-radius: 5px; min-width: 24px; }
+QScrollBar::handle:hover { background: $text_muted; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QWidget#advancedPanel { background: $surface; }
 """
 

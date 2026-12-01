@@ -29,13 +29,13 @@ from .theme import ThemeManager
 from core.state import AppState
 from core.profile_manager import ProfileManager
 from core.settings_manager import SettingsManager
+from config.settings import FAN_MODE_BIOS, FAN_MODE_UNKNOWN
 from tools.localization import tr
 
 # Below this canvas height the readout drops its caption and its legend and
 # keeps only the two live channel rows.
 _COMPACT_CANVAS_HEIGHT = 380
 _CONTROLS_PANEL_WIDTH = 340
-_HEADER_CONTROL_HEIGHT = 28
 
 
 class _ProfileChip(QPushButton):
@@ -84,7 +84,7 @@ class CurveCard(QFrame):
         self._rebuild_profile_chips(
             self.state.get_profile_names(), self.state.get_active_profile_name()
         )
-        self._update_interactive_controls_enablement(self.state.get_is_fan_control_panel_enabled())
+        self._refresh_hint()
         self._sync_compact()
 
     # ------------------------------------------------------------------ UI ---
@@ -95,27 +95,27 @@ class CurveCard(QFrame):
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(8)
+        header.setSpacing(6)
 
         self.title_label = QLabel(tr("curve_card_title"), self)
         self.title_label.setObjectName("cardTitle")
         header.addWidget(self.title_label)
         header.addStretch(1)
 
-        # The curve switch is an editing control, so it is captioned as one.
-        self.edit_label = QLabel(tr("edit_curve_label"), self)
-        self.edit_label.setObjectName("subtleLabel")
-        header.addWidget(self.edit_label)
-
+        # Header order is the order of use: switch the curve, undo/redo the
+        # edit, then the two tuning entry points.
         self.curve_switch = SegmentedControl(self)
         self.curve_switch.add_segment("cpu", tr("cpu_curve_button"), variant="cpu")
         self.curve_switch.add_segment("gpu", tr("gpu_curve_button"), variant="gpu")
         tooltip_manager.register(self.curve_switch, "curve_shared_duty_tooltip")
+        # The segmented control is the tallest header item; every other control
+        # matches it once it is polished (see _sync_header_heights).
+        header_h = self.curve_switch.sizeHint().height()
         header.addWidget(self.curve_switch)
 
         self.undo_curve_button = QPushButton("\u21b6", self)
         self.undo_curve_button.setObjectName("iconGhostButton")
-        self.undo_curve_button.setFixedSize(_HEADER_CONTROL_HEIGHT, _HEADER_CONTROL_HEIGHT)
+        self.undo_curve_button.setFixedSize(header_h, header_h)
         self.undo_curve_button.setToolTip(tr("undo_curve_tooltip"))
         self.undo_curve_button.setAccessibleName(tr("undo_curve_tooltip"))
         self.undo_curve_button.setEnabled(False)
@@ -123,31 +123,24 @@ class CurveCard(QFrame):
 
         self.redo_curve_button = QPushButton("\u21b7", self)
         self.redo_curve_button.setObjectName("iconGhostButton")
-        self.redo_curve_button.setFixedSize(_HEADER_CONTROL_HEIGHT, _HEADER_CONTROL_HEIGHT)
+        self.redo_curve_button.setFixedSize(header_h, header_h)
         self.redo_curve_button.setToolTip(tr("redo_curve_tooltip"))
         self.redo_curve_button.setAccessibleName(tr("redo_curve_tooltip"))
         self.redo_curve_button.setEnabled(False)
         header.addWidget(self.redo_curve_button)
 
+        header.addSpacing(16)
+
         self.reset_curve_button = QPushButton(tr("reset_curve_button"), self)
         self.reset_curve_button.setObjectName("resetCurveButton")
-        self.reset_curve_button.setFixedHeight(_HEADER_CONTROL_HEIGHT)
+        self.reset_curve_button.setFixedHeight(header_h)
         tooltip_manager.register(self.reset_curve_button, "reset_curve_tooltip")
         header.addWidget(self.reset_curve_button)
 
         self.advanced_button = QPushButton(tr("advanced_options_button"), self)
         self.advanced_button.setObjectName("headerGhostButton")
-        self.advanced_button.setFixedHeight(_HEADER_CONTROL_HEIGHT)
+        self.advanced_button.setFixedHeight(header_h)
         header.addWidget(self.advanced_button)
-
-        self.panels_button = QPushButton(tr("panels_toggle_label"), self)
-        self.panels_button.setObjectName("headerGhostButton")
-        self.panels_button.setCheckable(True)
-        self.panels_button.setChecked(True)
-        self.panels_button.setFixedHeight(_HEADER_CONTROL_HEIGHT)
-        self.panels_button.setToolTip(tr("panels_toggle_tooltip"))
-        self.panels_button.setAccessibleName(tr("panels_toggle_tooltip"))
-        header.addWidget(self.panels_button)
 
         layout.addLayout(header)
 
@@ -164,6 +157,9 @@ class CurveCard(QFrame):
         chips_row.setSpacing(6)
         self.chips_host = QWidget(self.controls_panel)
         self.profile_chips_layout = FlowLayout(self.chips_host, spacing=6)
+        # A QLayout defaults to the style's 9 px layout margins; inside the
+        # already-padded panel that is an 18 px empty band around the chips.
+        self.profile_chips_layout.setContentsMargins(0, 0, 0, 0)
         chips_row.addWidget(self.chips_host, 1)
 
         self.add_profile_button = QPushButton("+", self.controls_panel)
@@ -202,11 +198,25 @@ class CurveCard(QFrame):
         self.hint_label.setObjectName("subtleLabel")
         self.hint_label.setWordWrap(True)
         layout.addWidget(self.hint_label)
+        self._sync_header_heights()
+
+    def _sync_header_heights(self) -> None:
+        """Keep every header control on the segmented control's height.
+
+        The switch height only settles after it is polished, and a QSS font
+        change (or a different DPI) moves it, so the fixed sizes are re-applied
+        here rather than baked into a module constant.
+        """
+        self.curve_switch.ensurePolished()
+        height = self.curve_switch.sizeHint().height()
+        for button in (self.undo_curve_button, self.redo_curve_button):
+            button.setFixedSize(height, height)
+        self.reset_curve_button.setFixedHeight(height)
+        self.advanced_button.setFixedHeight(height)
 
     def _connect_signals(self) -> None:
         self.curve_switch.valueChanged.connect(self.settings_manager.set_active_curve_type)
         self.fan_control.content_changed.connect(self._fit_controls_panel)
-        self.panels_button.toggled.connect(self.canvas.set_corner_panels_enabled)
         self.advanced_button.clicked.connect(self._show_advanced_menu)
         self.reset_curve_button.clicked.connect(self._on_reset_clicked)
         self.undo_curve_button.clicked.connect(self._undo_curve_edit)
@@ -225,9 +235,7 @@ class CurveCard(QFrame):
 
         self.state.active_curve_type_changed.connect(self._on_curve_type_changed)
         self.state.profiles_list_changed.connect(self._rebuild_profile_chips)
-        self.state.is_fan_control_panel_enabled_changed.connect(
-            self._update_interactive_controls_enablement
-        )
+        self.state.applied_fan_mode_changed.connect(self._refresh_hint)
         self.state.active_profile_changed.connect(lambda *_: self._clear_curve_history())
         self.canvas.edit_committed.connect(self._on_curve_edit_committed)
         self.canvas.transient_status_signal.connect(self.transient_status.emit)
@@ -402,12 +410,17 @@ class CurveCard(QFrame):
     def _on_curve_type_changed(self, curve_type: str) -> None:
         self.curve_switch.set_value(curve_type)
 
-    @Slot(bool)
-    def _update_interactive_controls_enablement(self, is_enabled: bool) -> None:
-        # Curve editing edits the profile, not the EC; it must work in BIOS mode too.
-        self.reset_curve_button.setEnabled(True)
-        self.curve_switch.setEnabled(True)
-        self.canvas.setEnabled(True)
+    def _refresh_hint(self, *_args) -> None:
+        """The line under the plot states who owns the fans right now."""
+        mode = self.state.get_applied_fan_mode()
+        if mode == FAN_MODE_BIOS:
+            text = tr("canvas_bios_banner")
+        elif mode == FAN_MODE_UNKNOWN:
+            text = tr("canvas_unknown_banner")
+        else:
+            text = tr("canvas_hint")
+        if self.hint_label.text() != text:
+            self.hint_label.setText(text)
 
     def _fit_controls_panel(self) -> None:
         """Hug the content: the chip flow's height depends on the host's width."""
@@ -429,15 +442,11 @@ class CurveCard(QFrame):
     # --------------------------------------------------------------- i18n ----
     def retranslate_ui(self) -> None:
         self.title_label.setText(tr("curve_card_title"))
-        self.edit_label.setText(tr("edit_curve_label"))
         self.curve_switch.set_segment_text("cpu", tr("cpu_curve_button"))
         self.curve_switch.set_segment_text("gpu", tr("gpu_curve_button"))
         self.reset_curve_button.setText(tr("reset_curve_button"))
         self.advanced_button.setText(tr("advanced_options_button"))
-        self.panels_button.setText(tr("panels_toggle_label"))
-        self.panels_button.setToolTip(tr("panels_toggle_tooltip"))
-        self.panels_button.setAccessibleName(tr("panels_toggle_tooltip"))
-        self.hint_label.setText(tr("canvas_hint"))
+        self._refresh_hint()
         self.undo_curve_button.setToolTip(tr("undo_curve_tooltip"))
         self.undo_curve_button.setAccessibleName(tr("undo_curve_tooltip"))
         self.redo_curve_button.setToolTip(tr("redo_curve_tooltip"))
@@ -456,3 +465,4 @@ class CurveCard(QFrame):
     def apply_theme(self) -> None:
         self.readout.apply_theme()
         self.canvas.on_theme_changed()
+        self._sync_header_heights()

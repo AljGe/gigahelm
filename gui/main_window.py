@@ -133,10 +133,11 @@ class MainWindow(QMainWindow):
     def init_ui(self):
         self.setWindowTitle(tr("window_title"))
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
-        # The chart is the page, so the layout minimum is small; 900 px keeps
-        # the battery strip from eliding its health and drive lines. Height
-        # stays free: vertical scrolling is fine.
-        self.setMinimumSize(900, 480)
+        # 900 px keeps the battery strip from eliding its health and drive
+        # lines; 620 px keeps the strip reachable below the plot at the
+        # default page padding. Vertical scrolling still handles long chip
+        # lists that wrap the controls panel.
+        self.setMinimumSize(900, 620)
         main_container = QWidget()
         main_container.setObjectName("mainContainer")
         self.setCentralWidget(main_container)

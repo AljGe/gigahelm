@@ -37,21 +37,20 @@ _SEVERITY = {
 }
 
 
-def _format_value(value: Any, unit: str) -> str:
-    """``"3 %"`` / ``"35 °C"``, or the shared em dash when not reported."""
-    try:
-        return f"{int(value)} {unit}"
-    except (TypeError, ValueError):
-        return tr("value_not_available")
-
-
 def _format_drive(drive: Dict[str, Any]) -> str:
-    return " · ".join((
+    """``"Samsung 990 PRO · Healthy · wear 3% · temp 35°C"``; readings the
+    drive does not report are left out instead of printed as a dash."""
+    parts: List[str] = [
         str(drive.get("name") or tr("value_not_available")),
         str(drive.get("health") or HEALTH_UNKNOWN),
-        _format_value(drive.get("wear_percent"), tr("percent_unit")),
-        _format_value(drive.get("temperature_c"), tr("celsius_unit")),
-    ))
+    ]
+    wear = _optional_reading(drive.get("wear_percent"), tr("percent_unit"))
+    if wear is not None:
+        parts.append(tr("drive_wear_format", value=wear))
+    temperature = _optional_reading(drive.get("temperature_c"), tr("celsius_unit"))
+    if temperature is not None:
+        parts.append(tr("drive_temp_format", value=temperature))
+    return " · ".join(parts)
 
 
 def _optional_reading(value: Any, unit: str) -> Optional[str]:
@@ -84,24 +83,34 @@ class SystemStrip(QFrame):
         self.caption_label.setObjectName("stripCaption")
         layout.addWidget(self.caption_label)
 
-        self.battery_value_label = QLabel("", self)
+        # Value and unit share one widget: laid out as separate strip items
+        # the 12 px strip spacing opened a hole on each side of the "%".
+        value_group = QWidget(self)
+        value_layout = QHBoxLayout(value_group)
+        value_layout.setContentsMargins(0, 0, 0, 0)
+        value_layout.setSpacing(4)
+        self.battery_value_label = QLabel("", value_group)
         self.battery_value_label.setObjectName("stripValue")
-        layout.addWidget(self.battery_value_label)
-
-        self.battery_unit_label = QLabel(tr("percent_unit"), self)
+        value_layout.addWidget(self.battery_value_label)
+        self.battery_unit_label = QLabel(tr("percent_unit"), value_group)
         self.battery_unit_label.setObjectName("stripUnit")
-        layout.addWidget(self.battery_unit_label)
+        value_layout.addWidget(self.battery_unit_label)
+        layout.addWidget(value_group)
 
         self.bar = LevelBar(self)
         self.bar.setFixedWidth(_BAR_WIDTH)
         layout.addWidget(self.bar)
 
-        self.mode_control = BatteryModeControl(state, profile_manager, self, horizontal=True)
-        layout.addWidget(self.mode_control)
-
+        # Health sits left of the policy control, so hiding the custom-value
+        # row in firmware mode moves nothing but the elastic drive line.
         self.health_label = QLabel("", self)
         self.health_label.setObjectName("stripSecondary")
         layout.addWidget(self.health_label)
+
+        self.mode_control = BatteryModeControl(state, profile_manager, self, horizontal=True)
+        self.mode_control.setSizePolicy(QSizePolicy.Policy.Preferred,
+                                        QSizePolicy.Policy.Maximum)
+        layout.addWidget(self.mode_control, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # The drive line owns every remaining pixel and elides into them; a
         # stretch item beside it would leave it truncated next to empty space.
@@ -139,19 +148,24 @@ class SystemStrip(QFrame):
         if (self.state.get_applied_charge_policy() == CHARGE_POLICY_CUSTOM
                 and threshold >= 0):
             self.bar.set_marker(max(0.0, min(1.0, threshold / 100.0)))
+            self.bar.setToolTip(tr("battery_bar_tooltip_cap", limit=threshold))
         else:
             self.bar.set_marker(None)
+            self.bar.setToolTip(tr("battery_bar_tooltip"))
 
-        self.health_label.setText(tr(
-            "battery_display_format",
-            health=self._optional_count(self.state.get_battery_health()),
-            cycles=self._optional_count(self.state.get_battery_cycles()),
-        ))
+        # Two segments, not one template: a battery that reports no cycle
+        # count must read "Health —", never "Health —% · — cycles".
+        health_parts = [tr("battery_health_format",
+                           health=self._optional_percent(self.state.get_battery_health()))]
+        cycles = self.state.get_battery_cycles()
+        if cycles >= 0:
+            health_parts.append(tr("battery_cycles_format", cycles=cycles))
+        self.health_label.setText(" · ".join(health_parts))
 
     @staticmethod
-    def _optional_count(value: int) -> str:
-        """Format an optional integer that uses -1 for 'unknown'."""
-        return tr("value_not_available") if value < 0 else str(value)
+    def _optional_percent(value: int) -> str:
+        """Format an optional percentage that uses -1 for 'unknown'."""
+        return tr("value_not_available") if value < 0 else f"{value}{tr('percent_unit')}"
 
     # -------------------------------------------------------------- drives ---
     def set_drives(self, drives: Sequence[Dict[str, Any]]) -> None:
@@ -167,10 +181,10 @@ class SystemStrip(QFrame):
             f"{tr('stat_ssd_caption')}: {worst.get('health') or HEALTH_UNKNOWN}"]
         wear = _optional_reading(worst.get("wear_percent"), tr("percent_unit"))
         if wear is not None:
-            parts.append(wear)
+            parts.append(tr("drive_wear_format", value=wear))
         temperature = _optional_reading(worst.get("temperature_c"), tr("celsius_unit"))
         if temperature is not None:
-            parts.append(temperature)
+            parts.append(tr("drive_temp_format", value=temperature))
         self.drives_label.setFullText(" · ".join(parts))
         self.drives_label.setToolTip("\n".join(_format_drive(d) for d in self._drives))
 

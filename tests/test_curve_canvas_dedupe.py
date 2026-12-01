@@ -23,6 +23,7 @@ from gui.theme import ThemeManager  # noqa: E402
 from gui.lightweight_curve_canvas import LightweightCurveCanvas  # noqa: E402
 from config.settings import (  # noqa: E402
     MAX_TEMP_C, DEFAULT_MIN_DISPLAY_TEMP_C, FAN_MODE_AUTO, FAN_MODE_BIOS,
+    FAN_MODE_UNKNOWN,
 )
 from tools.localization import tr  # noqa: E402
 
@@ -178,8 +179,16 @@ class OverlayTests(unittest.TestCase):
         self.assertIn(f"GPU 33{tr('percent_unit')}", text)
         self.assertIn("floor 0", text)
 
-    def test_probe_is_silent_in_bios_mode(self):
+    def test_probe_answers_in_bios_mode(self):
+        # BIOS owns the fans, but the curves are what Auto will run the moment
+        # the user switches back: the hover probe still explains the plot.
+        self.canvas.cpu_curve_data = [[40, 0], [70, 50]]
+        self.canvas._cpu_interpolator = None
         self.canvas.state.set_applied_fan_mode(FAN_MODE_BIOS)
+        self.assertIsNotNone(self.canvas._probe_text(60))
+
+    def test_probe_is_silent_when_fan_control_is_unavailable(self):
+        self.canvas.state.set_applied_fan_mode(FAN_MODE_UNKNOWN)
         self.assertIsNone(self.canvas._probe_text(60))
 
     def test_curve_polygon_spans_the_whole_axis(self):

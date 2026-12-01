@@ -157,6 +157,12 @@ class LegendTests(unittest.TestCase):
         ))
         self.assertIn(tr("legend_envelope"), self._labels())
 
+    def test_custom_mode_legend_is_fixed_duty_and_floor(self):
+        self.state.set_applied_fan_mode(FAN_MODE_CUSTOM)
+        self.assertEqual(self._labels(), [
+            tr("legend_fixed_duty"), tr("legend_safety_floor"),
+        ])
+
     def test_bios_drops_the_envelope(self):
         self.state.set_applied_fan_mode(FAN_MODE_AUTO)
         self.state.set_fan_cycle_trace(FanCycleTrace(
