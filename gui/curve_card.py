@@ -1,24 +1,27 @@
 # -*- coding: utf-8 -*-
 """
-CurveCard: the big fan-curve editor card.
+CurveCard: the chart surface that owns the whole page.
 
-Owns the CPU/GPU switch, the per-profile chips (left click activates, right
-click opens the actions menu, `+` creates) and the canvas itself. Profile
-management is discoverable: nothing depends on hidden click gestures.
+The plot is the page. Its upper-left corner carries the profile chips and the
+fan mode control, its lower-right corner the live readout and the encoding
+legend; the header holds the curve switch, the edit history and the two panel
+toggles. Profile management stays discoverable: nothing depends on hidden
+click gestures.
 """
 
 from typing import Callable, List, Optional
 
 from .qt import (
     QFrame, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QMenu,
-    QInputDialog, QLineEdit, QMessageBox, QDialog, QSizePolicy,
+    QWidgetAction, QInputDialog, QLineEdit, QMessageBox, QDialog, QSizePolicy,
     QContextMenuEvent, QPoint, QShortcut, QKeySequence, Qt, Signal, Slot,
-    QPainter, QColor, QPen, QPointF, QRectF,
 )
 from .flow_layout import FlowLayout
 from .segmented_control import SegmentedControl
 from .lightweight_curve_canvas import LightweightCurveCanvas
-from .channel_rail import ChannelRail
+from .live_readout import LiveReadout
+from .fan_mode_control import FanModeControl
+from .fan_advanced import FanAdvancedOptions
 from .curve_history import CurveEditHistory
 from .RenameProfileDialog import RenameProfileDialog
 from .tooltip_manager import tooltip_manager
@@ -26,10 +29,13 @@ from .theme import ThemeManager
 from core.state import AppState
 from core.profile_manager import ProfileManager
 from core.settings_manager import SettingsManager
-from config.settings import FAN_MODE_AUTO, FAN_MODE_CUSTOM
 from tools.localization import tr
 
-_RAIL_MIN_CARD_WIDTH = 640
+# Below this canvas height the readout drops its caption and its legend and
+# keeps only the two live channel rows.
+_COMPACT_CANVAS_HEIGHT = 380
+_CONTROLS_PANEL_WIDTH = 340
+_HEADER_CONTROL_HEIGHT = 28
 
 
 class _ProfileChip(QPushButton):
@@ -49,71 +55,8 @@ class _ProfileChip(QPushButton):
         event.accept()
 
 
-class _LegendSwatch(QWidget):
-    """Tiny fixed-size swatch for the curve legend: line (CPU/GPU), hollow
-    ring (EMA operating point), dashed line (safety floor), the two applied
-    duty dots, the EC min-spin band or the mirrored envelope. Reads the
-    palette at paint time, so a theme change only needs an update()."""
-
-    def __init__(self, kind: str, theme: ThemeManager, parent: Optional[QWidget] = None):
-        super().__init__(parent)
-        self._kind = kind
-        self._theme = theme
-        self.setFixedSize(18, 10)
-
-    def paintEvent(self, event) -> None:
-        palette = self._theme.palette()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        y = self.height() / 2
-        if self._kind in ("cpu", "gpu"):
-            color = palette.curve_cpu if self._kind == "cpu" else palette.curve_gpu
-            painter.setPen(QPen(QColor(color), 2))
-            painter.drawLine(QPointF(0, y), QPointF(self.width(), y))
-        elif self._kind == "ema":
-            painter.setPen(QPen(QColor(palette.text), 1.6))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(QPointF(self.width() / 2, y), 3.2, 3.2)
-        elif self._kind == "applied":
-            painter.setPen(Qt.PenStyle.NoPen)
-            for x, color in ((self.width() * 0.28, palette.curve_cpu),
-                             (self.width() * 0.72, palette.curve_gpu)):
-                painter.setBrush(QColor(color))
-                painter.drawEllipse(QPointF(x, y), 2.5, 2.5)
-        elif self._kind == "ec_floor":
-            fill = QColor(palette.text_muted)
-            fill.setAlphaF(0.15)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(fill)
-            painter.drawRect(QRectF(0, y - 3, self.width(), 8))
-            painter.setPen(QPen(QColor(palette.text_muted), 1, Qt.PenStyle.DashLine))
-            painter.drawLine(QPointF(0, y - 4), QPointF(self.width(), y - 4))
-        elif self._kind == "envelope":
-            painter.setPen(QPen(QColor(palette.accent), 2.5))
-            painter.drawLine(QPointF(0, y), QPointF(self.width(), y))
-        else:  # safety floor
-            painter.setPen(QPen(QColor(palette.danger), 1.6, Qt.PenStyle.DashLine))
-            painter.drawLine(QPointF(0, y), QPointF(self.width(), y))
-        painter.end()
-
-
-class _LegendEntry(QWidget):
-    """One swatch + caption; a single widget so FlowLayout can wrap it."""
-
-    def __init__(self, kind: str, text_key: str, theme: ThemeManager,
-                 parent: Optional[QWidget] = None):
-        super().__init__(parent)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        layout.addWidget(_LegendSwatch(kind, theme, self))
-        self.label = QLabel(tr(text_key), self)
-        self.label.setObjectName("legendLabel")
-        layout.addWidget(self.label)
-
-
 class CurveCard(QFrame):
-    """Card holding the profile chips, the CPU/GPU switch and the canvas."""
+    """The chart card: header controls, the canvas and its two overlays."""
 
     transient_status = Signal(str, int)
 
@@ -131,6 +74,7 @@ class CurveCard(QFrame):
         self.settings_manager = settings_manager
         self.theme = theme
         self._chips: List[_ProfileChip] = []
+        self._compact = False
 
         self.setObjectName("curveCard")
         self._init_ui()
@@ -141,12 +85,13 @@ class CurveCard(QFrame):
             self.state.get_profile_names(), self.state.get_active_profile_name()
         )
         self._update_interactive_controls_enablement(self.state.get_is_fan_control_panel_enabled())
+        self._sync_compact()
 
     # ------------------------------------------------------------------ UI ---
     def _init_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(16, 14, 16, 12)
+        layout.setSpacing(10)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
@@ -157,15 +102,20 @@ class CurveCard(QFrame):
         header.addWidget(self.title_label)
         header.addStretch(1)
 
+        # The curve switch is an editing control, so it is captioned as one.
+        self.edit_label = QLabel(tr("edit_curve_label"), self)
+        self.edit_label.setObjectName("subtleLabel")
+        header.addWidget(self.edit_label)
+
         self.curve_switch = SegmentedControl(self)
-        self.curve_switch.add_segment("cpu", tr("cpu_curve_button"))
-        self.curve_switch.add_segment("gpu", tr("gpu_curve_button"))
+        self.curve_switch.add_segment("cpu", tr("cpu_curve_button"), variant="cpu")
+        self.curve_switch.add_segment("gpu", tr("gpu_curve_button"), variant="gpu")
         tooltip_manager.register(self.curve_switch, "curve_shared_duty_tooltip")
         header.addWidget(self.curve_switch)
 
         self.undo_curve_button = QPushButton("\u21b6", self)
         self.undo_curve_button.setObjectName("iconGhostButton")
-        self.undo_curve_button.setFixedSize(26, 26)
+        self.undo_curve_button.setFixedSize(_HEADER_CONTROL_HEIGHT, _HEADER_CONTROL_HEIGHT)
         self.undo_curve_button.setToolTip(tr("undo_curve_tooltip"))
         self.undo_curve_button.setAccessibleName(tr("undo_curve_tooltip"))
         self.undo_curve_button.setEnabled(False)
@@ -173,63 +123,91 @@ class CurveCard(QFrame):
 
         self.redo_curve_button = QPushButton("\u21b7", self)
         self.redo_curve_button.setObjectName("iconGhostButton")
-        self.redo_curve_button.setFixedSize(26, 26)
+        self.redo_curve_button.setFixedSize(_HEADER_CONTROL_HEIGHT, _HEADER_CONTROL_HEIGHT)
         self.redo_curve_button.setToolTip(tr("redo_curve_tooltip"))
         self.redo_curve_button.setAccessibleName(tr("redo_curve_tooltip"))
         self.redo_curve_button.setEnabled(False)
         header.addWidget(self.redo_curve_button)
 
-        header.addSpacing(10)
         self.reset_curve_button = QPushButton(tr("reset_curve_button"), self)
         self.reset_curve_button.setObjectName("resetCurveButton")
+        self.reset_curve_button.setFixedHeight(_HEADER_CONTROL_HEIGHT)
         tooltip_manager.register(self.reset_curve_button, "reset_curve_tooltip")
         header.addWidget(self.reset_curve_button)
 
+        self.advanced_button = QPushButton(tr("advanced_options_button"), self)
+        self.advanced_button.setObjectName("headerGhostButton")
+        self.advanced_button.setFixedHeight(_HEADER_CONTROL_HEIGHT)
+        header.addWidget(self.advanced_button)
+
+        self.panels_button = QPushButton(tr("panels_toggle_label"), self)
+        self.panels_button.setObjectName("headerGhostButton")
+        self.panels_button.setCheckable(True)
+        self.panels_button.setChecked(True)
+        self.panels_button.setFixedHeight(_HEADER_CONTROL_HEIGHT)
+        self.panels_button.setToolTip(tr("panels_toggle_tooltip"))
+        self.panels_button.setAccessibleName(tr("panels_toggle_tooltip"))
+        header.addWidget(self.panels_button)
+
         layout.addLayout(header)
 
-        chips_row = FlowLayout(spacing=6)  # adopted by layout.addLayout below
+        # --- upper-left overlay: profile chips + fan mode control ----------
+        self.controls_panel = QFrame(self)
+        self.controls_panel.setObjectName("plotPanel")
+        self.controls_panel.setFixedWidth(_CONTROLS_PANEL_WIDTH)
+        controls_layout = QVBoxLayout(self.controls_panel)
+        controls_layout.setContentsMargins(12, 10, 12, 10)
+        controls_layout.setSpacing(8)
+
+        chips_row = QHBoxLayout()
         chips_row.setContentsMargins(0, 0, 0, 0)
-        self.profile_chips_layout = chips_row
-        layout.addLayout(chips_row)
+        chips_row.setSpacing(6)
+        self.chips_host = QWidget(self.controls_panel)
+        self.profile_chips_layout = FlowLayout(self.chips_host, spacing=6)
+        chips_row.addWidget(self.chips_host, 1)
+
+        self.add_profile_button = QPushButton("+", self.controls_panel)
+        self.add_profile_button.setObjectName("addProfileButton")
+        self.add_profile_button.setSizePolicy(QSizePolicy.Policy.Maximum,
+                                              QSizePolicy.Policy.Fixed)
+        tooltip_manager.register(self.add_profile_button, "add_profile_tooltip")
+        chips_row.addWidget(self.add_profile_button, 0, Qt.AlignmentFlag.AlignTop)
+
+        # Visible entry point for rename/delete/save-into: those actions used
+        # to be reachable only by right-clicking a chip.
+        self.profile_menu_button = QPushButton("\u22ef", self.controls_panel)
+        self.profile_menu_button.setObjectName("iconGhostButton")
+        self.profile_menu_button.setFixedSize(24, 24)
+        self.profile_menu_button.setAccessibleName(tr("profile_actions_tooltip"))
+        tooltip_manager.register(self.profile_menu_button, "profile_actions_tooltip")
+        chips_row.addWidget(self.profile_menu_button, 0, Qt.AlignmentFlag.AlignTop)
+        controls_layout.addLayout(chips_row)
+
+        self.fan_control = FanModeControl(self.state, self.profile_manager,
+                                          self.controls_panel)
+        controls_layout.addWidget(self.fan_control)
+        controls_layout.addStretch(1)
+        self._fit_controls_panel()
+
+        # --- the plot ------------------------------------------------------
+        self.canvas = LightweightCurveCanvas(self.state, self.profile_manager,
+                                             self.theme, self)
+        layout.addWidget(self.canvas, 1)
+        self.canvas.add_corner_panel("top_left", self.controls_panel)
+
+        self.readout = LiveReadout(self.state, self.theme, self)
+        self.canvas.add_corner_panel("bottom_right", self.readout)
 
         self.hint_label = QLabel(tr("canvas_hint"), self)
         self.hint_label.setObjectName("subtleLabel")
         self.hint_label.setWordWrap(True)
         layout.addWidget(self.hint_label)
 
-        self.add_profile_button = QPushButton("+", self)
-        self.add_profile_button.setObjectName("addProfileButton")
-        self.add_profile_button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        tooltip_manager.register(self.add_profile_button, "add_profile_tooltip")
-
-        # Visible entry point for rename/delete/save-into: those actions used
-        # to be reachable only by right-clicking a chip.
-        self.profile_menu_button = QPushButton("\u22ef", self)
-        self.profile_menu_button.setObjectName("iconGhostButton")
-        self.profile_menu_button.setFixedSize(24, 24)
-        self.profile_menu_button.setAccessibleName(tr("profile_actions_tooltip"))
-        tooltip_manager.register(self.profile_menu_button, "profile_actions_tooltip")
-
-        # Legend below the plot body: what each colour/shape on the canvas
-        # means. Rebuilt when the mode changes, because custom/BIOS modes
-        # add or drop overlays.
-        self.legend_layout = FlowLayout(spacing=12)
-        self.legend_layout.setContentsMargins(0, 0, 0, 0)
-        self._legend_cache: Optional[tuple] = None
-
-        body = QHBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(12)
-        self.canvas = LightweightCurveCanvas(self.state, self.profile_manager, self.theme, self)
-        body.addWidget(self.canvas, 1)
-        self.rail = ChannelRail(self.state, self.theme, self)
-        body.addWidget(self.rail)
-        layout.addLayout(body, 1)
-        layout.addLayout(self.legend_layout)
-        self._rebuild_legend()
-
     def _connect_signals(self) -> None:
         self.curve_switch.valueChanged.connect(self.settings_manager.set_active_curve_type)
+        self.fan_control.content_changed.connect(self._fit_controls_panel)
+        self.panels_button.toggled.connect(self.canvas.set_corner_panels_enabled)
+        self.advanced_button.clicked.connect(self._show_advanced_menu)
         self.reset_curve_button.clicked.connect(self._on_reset_clicked)
         self.undo_curve_button.clicked.connect(self._undo_curve_edit)
         self.redo_curve_button.clicked.connect(self._redo_curve_edit)
@@ -251,10 +229,9 @@ class CurveCard(QFrame):
             self._update_interactive_controls_enablement
         )
         self.state.active_profile_changed.connect(lambda *_: self._clear_curve_history())
-        self.state.applied_fan_mode_changed.connect(self._on_legend_inputs_changed)
-        self.state.fan_cycle_trace_changed.connect(self._on_legend_inputs_changed)
         self.canvas.edit_committed.connect(self._on_curve_edit_committed)
         self.canvas.transient_status_signal.connect(self.transient_status.emit)
+        self.canvas.plot_resized.connect(self._sync_compact)
         self._history = CurveEditHistory()
 
     # ------------------------------------------------------------ history ---
@@ -301,22 +278,21 @@ class CurveCard(QFrame):
         while self.profile_chips_layout.count():
             item = self.profile_chips_layout.takeAt(0)
             widget = item.widget()
-            if widget is None or widget in (self.add_profile_button, self.profile_menu_button):
+            if widget is None:
                 continue
             tooltip_manager.unregister(widget)
             widget.deleteLater()
         self._chips.clear()
 
         for name in profile_names:
-            chip = _ProfileChip(name, self._show_profile_menu, self)
+            chip = _ProfileChip(name, self._show_profile_menu, self.chips_host)
             chip.setChecked(name == active_profile_name)
             chip.clicked.connect(lambda _checked=False, profile=name: self.profile_manager.activate_profile(profile))
             tooltip_manager.register(chip, "profile_chip_tooltip")
             self._chips.append(chip)
             self.profile_chips_layout.addWidget(chip)
-
-        self.profile_chips_layout.addWidget(self.add_profile_button)
-        self.profile_chips_layout.addWidget(self.profile_menu_button)
+        self.chips_host.adjustSize()
+        self._fit_controls_panel()
 
     @Slot()
     def _open_active_profile_menu(self) -> None:
@@ -348,6 +324,21 @@ class CurveCard(QFrame):
             self._save_profile_into(name)
         elif chosen is manage_action:
             self._manage_profile(name)
+
+    def _show_advanced_menu(self) -> None:
+        """Fan shaping is tuning, not everyday: it lives behind one button."""
+        menu = QMenu(self)
+        action = QWidgetAction(menu)
+        panel = FanAdvancedOptions(self.state, self.profile_manager, menu)
+        panel.setFixedWidth(300)
+        action.setDefaultWidget(panel)
+        menu.addAction(action)
+        try:
+            menu.exec(self.advanced_button.mapToGlobal(
+                QPoint(0, self.advanced_button.height())))
+        finally:
+            # The panel holds live signal connections; destroy it with the menu.
+            menu.deleteLater()
 
     def _save_profile_into(self, name: str) -> None:
         """Copy the active profile's settings into the clicked profile."""
@@ -411,44 +402,6 @@ class CurveCard(QFrame):
     def _on_curve_type_changed(self, curve_type: str) -> None:
         self.curve_switch.set_value(curve_type)
 
-    # ------------------------------------------------------------- legend ----
-    def _legend_specs(self) -> List[tuple]:
-        """(kind, text key) in display order; overlays that are not in force
-        are simply absent from the legend."""
-        mode = self.state.get_applied_fan_mode()
-        specs: List[tuple] = [("cpu", "legend_cpu_curve"),
-                              ("gpu", "legend_gpu_curve"),
-                              ("ema", "legend_ema_point"),
-                              ("floor", "legend_safety_floor")]
-        if (mode in (FAN_MODE_AUTO, FAN_MODE_CUSTOM)
-                and self.state.get_fan_cycle_trace() is not None):
-            # No trace yet: no right-edge markers exist, so no legend entry.
-            specs.append(("applied", "legend_applied_duty"))
-        specs.append(("ec_floor", "legend_ec_floor"))
-        trace = self.state.get_fan_cycle_trace()
-        if mode == FAN_MODE_AUTO and trace is not None and not trace.split:
-            specs.append(("envelope", "legend_envelope"))
-        return specs
-
-    def _rebuild_legend(self, force: bool = False) -> None:
-        specs = self._legend_specs()
-        if not force and tuple(specs) == self._legend_cache:
-            return  # trace changes fire often; the filtered list rarely changes
-        self._legend_cache = tuple(specs)
-        while self.legend_layout.count():
-            item = self.legend_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                # deleteLater defers to the event loop; hide now so a mode
-                # switch never paints the old overlay legend for a frame.
-                widget.hide()
-                widget.deleteLater()
-        for kind, key in specs:
-            self.legend_layout.addWidget(_LegendEntry(kind, key, self.theme, self))
-
-    def _on_legend_inputs_changed(self, *_args) -> None:
-        self._rebuild_legend()
-
     @Slot(bool)
     def _update_interactive_controls_enablement(self, is_enabled: bool) -> None:
         # Curve editing edits the profile, not the EC; it must work in BIOS mode too.
@@ -456,29 +409,50 @@ class CurveCard(QFrame):
         self.curve_switch.setEnabled(True)
         self.canvas.setEnabled(True)
 
+    def _fit_controls_panel(self) -> None:
+        """Hug the content: the chip flow's height depends on the host's width."""
+        host = self.chips_host
+        wrapped = (self.profile_chips_layout.heightForWidth(host.width())
+                   if host.width() > 0 else 0)
+        if wrapped > 0 and host.height() != wrapped:
+            host.setFixedHeight(wrapped)
+        self.controls_panel.adjustSize()
+
+    def _sync_compact(self) -> None:
+        """Short canvas: the readout keeps only its two live rows."""
+        compact = self.canvas.height() < _COMPACT_CANVAS_HEIGHT
+        if compact == self._compact:
+            return
+        self._compact = compact
+        self.readout.set_compact(compact)
+
     # --------------------------------------------------------------- i18n ----
     def retranslate_ui(self) -> None:
         self.title_label.setText(tr("curve_card_title"))
+        self.edit_label.setText(tr("edit_curve_label"))
         self.curve_switch.set_segment_text("cpu", tr("cpu_curve_button"))
         self.curve_switch.set_segment_text("gpu", tr("gpu_curve_button"))
         self.reset_curve_button.setText(tr("reset_curve_button"))
+        self.advanced_button.setText(tr("advanced_options_button"))
+        self.panels_button.setText(tr("panels_toggle_label"))
+        self.panels_button.setToolTip(tr("panels_toggle_tooltip"))
+        self.panels_button.setAccessibleName(tr("panels_toggle_tooltip"))
         self.hint_label.setText(tr("canvas_hint"))
         self.undo_curve_button.setToolTip(tr("undo_curve_tooltip"))
         self.undo_curve_button.setAccessibleName(tr("undo_curve_tooltip"))
         self.redo_curve_button.setToolTip(tr("redo_curve_tooltip"))
         self.redo_curve_button.setAccessibleName(tr("redo_curve_tooltip"))
         self.profile_menu_button.setAccessibleName(tr("profile_actions_tooltip"))
-        self._rebuild_legend(force=True)
-        self.rail.retranslate_ui()
+        self.fan_control.retranslate_ui()
+        self.readout.retranslate_ui()
         self.canvas.retranslate_ui()
+        self._fit_controls_panel()
 
     def resizeEvent(self, event) -> None:
-        # The rail is detail; below the threshold the plot wins and the
-        # canvas right-edge markers still name each channel's duty.
-        self.rail.setVisible(self.width() >= _RAIL_MIN_CARD_WIDTH)
         super().resizeEvent(event)
+        self._fit_controls_panel()
+        self.canvas.reposition_corner_panels()
 
     def apply_theme(self) -> None:
-        self._rebuild_legend(force=True)
-        self.rail.apply_theme()
+        self.readout.apply_theme()
         self.canvas.on_theme_changed()

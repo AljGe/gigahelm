@@ -29,7 +29,7 @@ class BuildStylesheetTests(unittest.TestCase):
         for palette in PALETTES.values():
             with self.subTest(palette=palette.name):
                 qss = build_stylesheet(palette)
-                self.assertIn("#statCard", qss)
+                self.assertIn("#curveCard", qss)
                 self.assertIn(palette.accent, qss)
                 self.assertNotIn("$", qss)
 

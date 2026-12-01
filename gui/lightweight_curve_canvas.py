@@ -37,6 +37,9 @@ class LightweightCurveCanvas(QWidget):
     """基于QPainter的交互式风扇曲线编辑画布。"""
 
     transient_status_signal = Signal(str, int)
+    # Fired after a resize/reposition so the host card can react to the real
+    # canvas height (it decides whether the readout shows its legend).
+    plot_resized = Signal()
     # (curve_type, before_points, after_points) fired once per user edit
     # (drag release, add, delete); after is what was written to the profile.
     edit_committed = Signal(str, list, list)
@@ -53,12 +56,10 @@ class LightweightCurveCanvas(QWidget):
         self.profile_manager = profile_manager
         self.theme = theme
         self._current_profile: Optional[ProfileState] = None
-        # 340 px (not 400): the 200 px rail shares the curve card, and the
-        # dashboard must still fit a 1000 px window without the plot being
-        # clipped out of the layout's minimum.
-        # 280 px: the card may drop the 200 px rail below its own threshold,
-        # and the axis labels thin out instead of colliding.
-        self.setMinimumSize(280, 250)
+        # 280x300: below that the two corner panels (controls upper-left,
+        # readout lower-right) cannot both sit inside the plot without
+        # overlapping, and the axis labels would collide.
+        self.setMinimumSize(280, 300)
         # Focusable so the canvas-scoped undo/redo shortcuts can actually fire
         # (a WidgetShortcut needs its widget to hold focus).
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -74,9 +75,15 @@ class LightweightCurveCanvas(QWidget):
         self._drag_before_data: Optional[FanTable] = None
         self._hovered_point_index: Optional[int] = None
         self._plot_area = QRectF()
-        # Top gutter: the live CPU/GPU chips sit above the plot instead of
-        # covering it; right margin holds the applied-duty labels.
-        self._margins = {'left': 52, 'top': 44, 'right': 64, 'bottom': 34}
+        # Static frame: the gutters only have to fit the axis labels now, so
+        # the plot reaches the card edges and its corners carry the panels.
+        self._margins = {'left': 52, 'top': 12, 'right': 16, 'bottom': 34}
+
+        # Corner panels: children of this widget, positioned inside the plot.
+        self._corner_panels: Dict[str, QWidget] = {}
+        self._panel_margin = 12
+        self._panels_enabled = True
+        self._drag_dimmed = False
 
         # 缓存绘图对象
         self._background_pixmap: Optional[QPixmap] = None
@@ -235,19 +242,94 @@ class LightweightCurveCanvas(QWidget):
         speed = MIN_FAN_PERCENT + ((self._plot_area.bottom() - point.y()) / self._plot_area.height()) * (MAX_FAN_PERCENT - MIN_FAN_PERCENT)
         return temp, speed
 
+    # ------------------------------------------------------ corner panels ---
+    def plot_rect(self) -> QRectF:
+        """A copy of the current plot rectangle (host card and tests)."""
+        return QRectF(self._plot_area)
+
+    def add_corner_panel(self, corner: str, panel: QWidget, margin: int = 12) -> None:
+        """Float `panel` inside the plot's `corner`: top_left / bottom_right."""
+        panel.setParent(self)
+        self._corner_panels[corner] = panel
+        self._panel_margin = margin
+        panel.setVisible(self._panels_enabled)
+        panel.installEventFilter(self)
+        self._place_corner_panels()
+
+    def reposition_corner_panels(self) -> None:
+        """Re-run the placement; the host card calls this after a layout pass."""
+        self._place_corner_panels()
+
+    def _place_corner_panels(self) -> None:
+        plot = self._plot_area
+        if plot.isEmpty():
+            return
+        margin = self._panel_margin
+        for corner, panel in self._corner_panels.items():
+            if corner == "top_left":
+                panel.move(int(plot.left() + margin), int(plot.top() + margin))
+            elif corner == "bottom_right":
+                panel.move(int(plot.right() - panel.width() - margin),
+                           int(plot.bottom() - panel.height() - margin))
+            else:
+                continue
+            panel.raise_()
+
+    def set_corner_panels_enabled(self, enabled: bool) -> None:
+        """Header "Panels" toggle: hide both so a covered curve point is reachable."""
+        self._panels_enabled = enabled
+        for panel in self._corner_panels.values():
+            panel.setVisible(enabled)
+
+    def eventFilter(self, watched, event) -> bool:
+        # A panel resizes itself (the custom-speed row appears, the legend
+        # wraps): follow it here instead of polling from the canvas.
+        if (watched in self._corner_panels.values()
+                and event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest)):
+            self._place_corner_panels()
+        return super().eventFilter(watched, event)
+
+    def _reserved_rects(self) -> List[QRect]:
+        """Panel footprints, kept free whether the panels show or not."""
+        return [panel.geometry().adjusted(-4, -4, 4, 4)
+                for panel in self._corner_panels.values()]
+
+    def _clamp_outside_panels(self, pos: QPointF) -> QPointF:
+        """Move a point out of a panel's footprint, to that rect's nearest edge."""
+        for rect in self._reserved_rects():
+            area = QRectF(rect)
+            if not area.contains(pos):
+                continue
+            left = pos.x() - area.left()
+            right = area.right() - pos.x()
+            top = pos.y() - area.top()
+            bottom = area.bottom() - pos.y()
+            nearest = min(left, right, top, bottom)
+            if nearest == left:
+                pos = QPointF(area.left(), pos.y())
+            elif nearest == right:
+                pos = QPointF(area.right(), pos.y())
+            elif nearest == top:
+                pos = QPointF(pos.x(), area.top())
+            else:
+                pos = QPointF(pos.x(), area.bottom())
+        # Escaping a panel must never leave the plot.
+        plot = self._plot_area
+        return QPointF(min(max(pos.x(), plot.left()), plot.right()),
+                       min(max(pos.y(), plot.top()), plot.bottom()))
+
     def resizeEvent(self, event: QResizeEvent):
         self._update_plot_area()
         self._background_pixmap = None # 尺寸变化时，所有缓存失效
         self._recache_curves()
+        self._place_corner_panels()
         super().resizeEvent(event)
+        self.plot_resized.emit()
 
     # -------------------------------------------------------------- painting ---
     def paintEvent(self, event: QPaintEvent):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        entries = self._indicator_entries()
-        self._sync_gutters(entries)
 
         if self._background_pixmap is None or self._background_pixmap.size() != self.size():
             self._background_pixmap = QPixmap(self.size())
@@ -268,37 +350,10 @@ class LightweightCurveCanvas(QWidget):
         self._draw_mode_overlay(painter)
         self._draw_temp_indicators(painter)
         self._draw_ema_markers(painter)
-        self._draw_applied_markers(painter)
-        self._draw_indicator_badges(painter, entries)
         self._draw_probe(painter)
         self._draw_point_badge(painter)
         self._draw_focus_ring(painter)
         painter.end()
-
-    def _desired_gutters(self, entries) -> Tuple[int, int]:
-        """Reserve room for the stacked live chips (top) and the applied-duty
-        labels (right) instead of letting either overlap the plot."""
-        metrics = QFontMetrics(self._chip_font())
-        top = 44
-        if entries:
-            chip_height = metrics.height() + 6
-            top = max(top, 6 + len(entries) * chip_height + (len(entries) - 1) * 4 + 4)
-        right = 64
-        applied = self._applied_marker_entries()
-        if applied:
-            widest = max(metrics.horizontalAdvance(text) for _pct, text, _color in applied)
-            right = max(right, widest + 14)
-        return int(top), int(right)
-
-    def _sync_gutters(self, entries) -> None:
-        top, right = self._desired_gutters(entries)
-        if top == self._margins['top'] and right == self._margins['right']:
-            return
-        self._margins['top'] = top
-        self._margins['right'] = right
-        self._update_plot_area()
-        self._background_pixmap = None
-        self._recache_curves()
 
     def _draw_background(self, painter: QPainter):
         """The card already paints the outer surface; only the plot area is filled here."""
@@ -589,60 +644,6 @@ class LightweightCurveCanvas(QWidget):
                          int(Qt.AlignmentFlag.AlignCenter) | int(Qt.TextFlag.TextWordWrap),
                          text)
 
-    # ----------------------------------------------------- applied markers ----
-    def _applied_marker_entries(self) -> List[Tuple[float, str, str]]:
-        """(y_percent, text, colour) per channel's applied duty, effective
-        percent. Empty when the EC is not ours or no cycle has run."""
-        if self._mode in (FAN_MODE_BIOS, FAN_MODE_UNKNOWN) or self._trace is None:
-            return []
-        palette = self.theme.palette()
-        entries: List[Tuple[float, str, str]] = []
-        for label, channel, color in (
-            ("CPU", self._trace.cpu, palette.curve_cpu),
-            ("GPU", self._trace.gpu, palette.curve_gpu),
-        ):
-            if channel.applied_pct < 0:
-                continue
-            duty = effective_percent(channel.applied_pct)
-            entries.append((float(duty),
-                            f"{label} {duty}{tr('percent_unit')}", color))
-        return entries
-
-    def _draw_applied_markers(self, painter: QPainter):
-        entries = self._applied_marker_entries()
-        if not entries:
-            return
-        palette = self.theme.palette()
-        font = self._chip_font()
-        metrics = QFontMetrics(font)
-        top = self._plot_area.top() + 6
-        bottom = self._plot_area.bottom() - 6
-        placed = [[min(max(self._percent_to_widget_y(pct), top), bottom), text, color]
-                  for pct, text, color in entries]
-        if len(placed) == 2 and abs(placed[0][0] - placed[1][0]) < 12:
-            upper, lower = placed if placed[0][0] <= placed[1][0] else placed[::-1]
-            upper[0] = max(top, upper[0] - 12)
-            lower[0] = min(bottom, lower[0] + 12)
-
-        right = self._plot_area.right()
-        painter.save()
-        painter.setClipPath(self._plot_clip_path())
-        for y, _text, color in placed:
-            painter.setPen(QPen(QColor(color), 1.5))
-            painter.drawLine(QPointF(right - 16, y), QPointF(right, y))
-        painter.restore()
-
-        painter.setFont(font)
-        for y, text, color in placed:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(color))
-            painter.drawEllipse(QPointF(right, y), 2.5, 2.5)
-            painter.setPen(QColor(color))
-            painter.drawText(
-                QRectF(right + 8, y - metrics.height() / 2.0,
-                       self._margins['right'] - 12, metrics.height()),
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
-
     # ------------------------------------------------------------- probe ----
     def _probe_text(self, temperature: float) -> Optional[str]:
         if self._mode in (FAN_MODE_BIOS, FAN_MODE_UNKNOWN):
@@ -676,7 +677,7 @@ class LightweightCurveCanvas(QWidget):
         metrics = QFontMetrics(font)
         width = metrics.horizontalAdvance(text) + 16
         height = metrics.height() + 8
-        rect = QRectF(self._plot_area.left() + 8, self._plot_area.top() + 8,
+        rect = QRectF(self._plot_area.left() + 8, self._plot_area.bottom() - height - 8,
                       width, height)
         if rect.right() > self._plot_area.right() - 8:
             rect.moveRight(self._plot_area.right() - 8)
@@ -692,62 +693,6 @@ class LightweightCurveCanvas(QWidget):
         font = QFont(self.font())
         font.setPointSize(9)
         return font
-
-    def _indicator_entries(self) -> List[Tuple[str, str]]:
-        """(text, border colour) for each live CPU/GPU temperature marker."""
-        palette = self.theme.palette()
-        min_temp = self._get_setting('min_display_temp_c', DEFAULT_MIN_DISPLAY_TEMP_C)
-        entries: List[Tuple[str, str]] = []
-        pairs = (
-            ('cpu', 'CPU', self.state.get_cpu_temp(), palette.curve_cpu),
-            ('gpu', 'GPU', self.state.get_gpu_temp(), palette.curve_gpu),
-        )
-        for curve_type, label, temp, color in pairs:
-            # Same guard as the crosshair lines: no badge for temps the
-            # plot does not cover, so the two never disagree.
-            if temp == TEMP_READ_ERROR_VALUE or temp < min_temp or not self.get_curve_data(curve_type):
-                continue
-            speed = self._get_target_speed_for_indicator(temp, curve_type)
-            if speed == -1:
-                continue
-            # The rail and the hover probe own the percent numbers; the chip
-            # states sensor temp and the EMA the controller acts on.
-            text = f"{label} {int(temp)}{tr('celsius_unit')}"
-            ema_temp = self._cpu_ema_temp if curve_type == 'cpu' else self._gpu_ema_temp
-            if ema_temp is not None and ema_temp != TEMP_READ_ERROR_VALUE and ema_temp >= min_temp:
-                # Spell the EMA out numerically: the ring sits at the
-                # crosshair junction once the filter converges, and is easy
-                # to miss there.
-                text += f" · EMA {int(round(ema_temp))}{tr('celsius_unit')}"
-            entries.append((text, color))
-        return entries
-
-    def _indicator_badge_rects(self, entries: List[Tuple[str, str]]) -> List[Tuple[QRectF, str, str]]:
-        metrics = QFontMetrics(self._chip_font())
-        rects: List[Tuple[QRectF, str, str]] = []
-        y = 6.0
-        right = self._plot_area.right()
-        for text, color in entries:
-            width = metrics.horizontalAdvance(text) + 16
-            height = metrics.height() + 6
-            rects.append((QRectF(right - width, y, width, height), text, color))
-            y += height + 4
-        return rects
-
-    def _badge_area_rect(self) -> QRect:
-        """Top gutter reserved for the stacked indicator chips; repaint region
-        only, the plot itself is never covered."""
-        return QRect(0, 0, self.width(), int(self._margins['top']))
-
-    def _draw_indicator_badges(self, painter: QPainter, entries: List[Tuple[str, str]]):
-        palette = self.theme.palette()
-        painter.setFont(self._chip_font())
-        for rect, text, border_color in self._indicator_badge_rects(entries):
-            painter.setPen(QPen(QColor(border_color), 1))
-            painter.setBrush(QColor(palette.surface))
-            painter.drawRoundedRect(rect, 6, 6)
-            painter.setPen(QColor(palette.text))
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
 
     def _draw_focus_ring(self, painter: QPainter) -> None:
         """Keyboard focus is otherwise invisible on a painted canvas; the ring
@@ -848,8 +793,6 @@ class LightweightCurveCanvas(QWidget):
             self._last_gpu_indicator_region = new_region
 
         if not update_region.isEmpty():
-            # the stacked top-right chips change with every reading
-            update_region += QRegion(self._badge_area_rect())
             self.update(update_region)
 
     def _calculate_indicator_region(self, temp: float, curve_type: CurveType) -> QRegion:
@@ -1060,6 +1003,12 @@ class LightweightCurveCanvas(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and point_info:
             self._dragging_point_index = point_info[1]
             self._drag_before_data = [list(p) for p in self.get_curve_data(self.active_curve_type)]
+            # The panels float over the plot: get them out of the way while a
+            # point they cover is being dragged.
+            if self._panels_enabled:
+                for panel in self._corner_panels.values():
+                    panel.hide()
+                self._drag_dimmed = True
         elif event.button() == Qt.MouseButton.RightButton and point_info:
             self._show_point_menu(point_info, event.globalPosition().toPoint())
 
@@ -1116,6 +1065,9 @@ class LightweightCurveCanvas(QWidget):
     def mouseReleaseEvent(self, event: QMouseEvent):
         if self._dragging_point_index is not None and event.button() == Qt.MouseButton.LeftButton:
             self._dragging_point_index = None
+            if self._drag_dimmed:
+                self._drag_dimmed = False
+                self.set_corner_panels_enabled(self._panels_enabled)
             data = self.get_curve_data(self.active_curve_type)
             data.sort(key=lambda p: p[0])
             before, self._drag_before_data = self._drag_before_data, None
@@ -1132,7 +1084,7 @@ class LightweightCurveCanvas(QWidget):
         return None
 
     def _add_point(self, pos: QPointF):
-        temp, speed = self._widget_to_data_coords(pos)
+        temp, speed = self._widget_to_data_coords(self._clamp_outside_panels(pos))
         before = [list(p) for p in self.get_curve_data(self.active_curve_type)]
         data = [list(p) for p in before]
         occupied = {p[0] for p in data}
@@ -1178,7 +1130,7 @@ class LightweightCurveCanvas(QWidget):
         idx = self._dragging_point_index
         if idx is None: return
 
-        temp, speed = self._widget_to_data_coords(pos)
+        temp, speed = self._widget_to_data_coords(self._clamp_outside_panels(pos))
 
         # 1. 应用画布边界限制
         min_temp = self._get_setting('min_display_temp_c', DEFAULT_MIN_DISPLAY_TEMP_C)

@@ -32,11 +32,18 @@ class SegmentedControl(QFrame):
         self._group.setExclusive(True)
         self._group.buttonClicked.connect(self._on_button_clicked)
 
-    def add_segment(self, value: str, text: str) -> QPushButton:
-        """Append a segment and return its button."""
+    def add_segment(self, value: str, text: str,
+                    variant: Optional[str] = None) -> QPushButton:
+        """Append a segment and return its button.
+
+        `variant` sets the `variant` QSS property so a row can colour its
+        selected state per channel (the CPU/GPU curve switch does).
+        """
         button = QPushButton(text, self)
         button.setObjectName("segment")
         button.setProperty("segment", True)
+        if variant is not None:
+            button.setProperty("variant", variant)
         button.setCheckable(True)
         self._buttons[value] = button
         self._order.append(value)

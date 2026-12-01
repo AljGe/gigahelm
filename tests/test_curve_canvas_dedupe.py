@@ -19,12 +19,10 @@ _APP = QApplication.instance() or QApplication([])
 
 from core.state import AppState  # noqa: E402
 from core.path_manager import PathManager  # noqa: E402
-from core.fan_trace import ChannelTrace, FanCycleTrace  # noqa: E402
 from gui.theme import ThemeManager  # noqa: E402
 from gui.lightweight_curve_canvas import LightweightCurveCanvas  # noqa: E402
 from config.settings import (  # noqa: E402
-    MAX_TEMP_C, DEFAULT_MIN_DISPLAY_TEMP_C, TEMP_READ_ERROR_VALUE,
-    FAN_MODE_AUTO, FAN_MODE_BIOS,
+    MAX_TEMP_C, DEFAULT_MIN_DISPLAY_TEMP_C, FAN_MODE_AUTO, FAN_MODE_BIOS,
 )
 from tools.localization import tr  # noqa: E402
 
@@ -161,65 +159,14 @@ class AddPointSnapTests(unittest.TestCase):
         self.assertAlmostEqual(interpolator(60), 35)
 
 
-class IndicatorChipTests(unittest.TestCase):
-    def setUp(self):
-        self.canvas = _make_canvas()
-        self.canvas.active_curve_type = 'cpu'
-        self.canvas.cpu_curve_data = [[50, 0], [60, 25], [80, 50]]
-        self.canvas.state.set_cpu_temp(53)
-
-    def test_chip_includes_ema_temperature(self):
-        self.canvas._cpu_ema_temp = 52.3
-        text = self.canvas._indicator_entries()[0][0]
-        self.assertIn("53", text)
-        self.assertIn("EMA 52", text)
-
-    def test_chip_omits_ema_when_unavailable(self):
-        text = self.canvas._indicator_entries()[0][0]
-        self.assertNotIn("EMA", text)
-
-    def test_chip_omits_ema_when_error_value(self):
-        self.canvas._cpu_ema_temp = TEMP_READ_ERROR_VALUE
-        text = self.canvas._indicator_entries()[0][0]
-        self.assertNotIn("EMA", text)
-
-
 class OverlayTests(unittest.TestCase):
-    """Applied-duty markers, hover probe and the full-axis curve preview."""
+    """Hover probe and the full-axis curve preview."""
 
     def setUp(self):
         self.canvas = _make_canvas()
         self.canvas.resize(600, 400)
         self.canvas._update_plot_area()
         self.canvas.state.set_applied_fan_mode(FAN_MODE_AUTO)
-
-    def _set_trace(self, cpu_applied, gpu_applied):
-        trace = FanCycleTrace(
-            mode=FAN_MODE_AUTO, split=True, gpu_asleep=False, ff_offset_c=0.0,
-            custom_speed_pct=None,
-            cpu=ChannelTrace(raw_temp=75.0, ctrl_temp=74.0, curve_pct=45,
-                             guard_pct=40, shaped_pct=45, target_pct=45,
-                             applied_pct=cpu_applied),
-            gpu=ChannelTrace(raw_temp=60.0, ctrl_temp=59.0, curve_pct=20,
-                             guard_pct=0, shaped_pct=20, target_pct=20,
-                             applied_pct=gpu_applied),
-        )
-        self.canvas.state.set_fan_cycle_trace(trace)
-
-    def test_applied_markers_use_the_effective_duty(self):
-        self._set_trace(cpu_applied=3, gpu_applied=30)
-        entries = self.canvas._applied_marker_entries()
-        self.assertEqual(len(entries), 2)
-        y_percent, text, color = entries[0]
-        self.assertEqual(y_percent, 25.0)  # 3 % reaches the EC as 25 %
-        self.assertEqual(text, f"CPU 25{tr('percent_unit')}")
-        self.assertEqual(entries[1][1], f"GPU 30{tr('percent_unit')}")
-
-    def test_markers_vanish_when_bios_owns_the_fans(self):
-        self._set_trace(cpu_applied=55, gpu_applied=44)
-        self.assertEqual(len(self.canvas._applied_marker_entries()), 2)
-        self.canvas.state.set_applied_fan_mode(FAN_MODE_BIOS)
-        self.assertEqual(self.canvas._applied_marker_entries(), [])
 
     def test_probe_reports_both_channels_and_the_floor(self):
         self.canvas.cpu_curve_data = [[40, 0], [70, 50]]

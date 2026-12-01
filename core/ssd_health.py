@@ -32,7 +32,7 @@ interval_s=None)``
     Cadence and warning policy.  ``sample()`` is the single entry point: it
     returns ``None`` until the interval elapses, otherwise an
     ``SsdHealthSample(drives, warning)``.  The wiring pushes ``drives`` into
-    ``SsdCard.set_drives`` and, when ``warning`` is set, surfaces it once
+    ``SystemStrip.set_drives`` and, when ``warning`` is set, surfaces it once
     (``MainWindow._show_cli_notification("stat_ssd_caption", warning,
     critical=True)``).
 
@@ -294,7 +294,7 @@ class SsdHealthSampler:
     The wiring owns the timer.  Call :meth:`sample` from a worker thread:
 
     * ``None`` - nothing was due; keep whatever the card already shows.
-    * ``SsdHealthSample`` - feed ``drives`` to ``SsdCard.set_drives``; if
+    * ``SsdHealthSample`` - feed ``drives`` to ``SystemStrip.set_drives``; if
       ``warning`` is set, surface it once (tray toast + WARN log line).
 
     Warning policy: a drive that *was observed Healthy earlier* and now reads

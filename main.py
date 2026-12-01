@@ -381,9 +381,9 @@ def main():
         if os.name == 'nt':
             main_window.window_initialized_signal.connect(write_hwnd_to_shared_memory)
 
-        # Drive health: the sampler runs off-thread and emits; the card is a
+        # Drive health: the sampler runs off-thread and emits; the strip is a
         # pure view, so both connections are one-liners here.
-        app_services.ssd_sample_ready.connect(main_window.dashboard.ssd_card.set_drives)
+        app_services.ssd_sample_ready.connect(main_window.dashboard.system_strip.set_drives)
         app_services.ssd_warning.connect(
             lambda message: main_window._show_cli_notification(
                 "stat_ssd_caption", message, critical=True))

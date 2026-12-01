@@ -10,8 +10,9 @@ kept running there until this lands; see `ssd_watch.ps1` / `ssd_watch_task.xml`)
   The deployed app runs `RunLevel HighestAvailable`, so it can additionally read
   `Get-StorageReliabilityCounter` (`Wear` = NVMe "Percentage Used", `Temperature`, error counts)
   that an unelevated process gets denied — better than the standalone version.
-- **Display:** dashboard stat card (battery-card style footer pattern): per-drive
-  `Healthy / Warning / Unhealthy`, wear %, temperature.
+- **Display:** one line in the bottom system strip: the worst drive's
+  `Healthy / Warning / Unhealthy`, wear %, temperature; every drive listed in
+  that line's tooltip.
 - **Warning path:** toast + WARN log entry when any drive leaves `Healthy` (WinRT
   `ToastNotificationManager`, PowerShell `AppId` pattern proven in the standalone script);
   no toast on the healthy path.

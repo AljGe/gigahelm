@@ -19,9 +19,10 @@ from core.path_manager import PathManager  # noqa: E402
 from core.state import AppState  # noqa: E402
 from core.profile_manager import ProfileManager  # noqa: E402
 from core.settings_manager import SettingsManager  # noqa: E402
-from gui.FanControlPanel import FanControlPanel  # noqa: E402
+from gui.fan_advanced import FanAdvancedOptions  # noqa: E402
 from gui.SettingsDialog import SettingsDialog  # noqa: E402
 from gui.theme import ThemeManager  # noqa: E402
+from config.settings import FAN_MODE_AUTO, FAN_MODE_BIOS, FAN_MODE_CUSTOM  # noqa: E402
 
 
 def _fresh_state(tmp):
@@ -102,7 +103,7 @@ class FeedforwardCheckboxTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.paths, self.state, self.manager = _fresh_state(self.tmp)
         self.manager.load_config()
-        self.panel = FanControlPanel(self.state, self.manager)
+        self.panel = FanAdvancedOptions(self.state, self.manager)
 
     def test_checkbox_reflects_and_writes_profile(self):
         self.assertTrue(self.panel.ff_checkbox.isChecked())
@@ -128,9 +129,9 @@ class FeedforwardCheckboxTests(unittest.TestCase):
         self.assertFalse(self.panel.ff_checkbox.isChecked())
 
     def test_checkbox_disabled_outside_auto(self):
-        self.panel._apply_mode("bios")
+        self.state.set_applied_fan_mode(FAN_MODE_BIOS)
         self.assertFalse(self.panel.ff_checkbox.isEnabled())
-        self.panel._apply_mode("auto")
+        self.state.set_applied_fan_mode(FAN_MODE_AUTO)
         self.assertTrue(self.panel.ff_checkbox.isEnabled())
 
 
@@ -140,7 +141,7 @@ class SplitCheckboxTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.paths, self.state, self.manager = _fresh_state(self.tmp)
         self.manager.load_config()
-        self.panel = FanControlPanel(self.state, self.manager)
+        self.panel = FanAdvancedOptions(self.state, self.manager)
 
     def test_split_default_on_and_writes_profile(self):
         self.assertTrue(self.panel.split_checkbox.isChecked())
@@ -165,9 +166,9 @@ class SplitCheckboxTests(unittest.TestCase):
         self.assertFalse(self.panel.split_checkbox.isChecked())
 
     def test_split_disabled_outside_auto(self):
-        self.panel._apply_mode("custom")
+        self.state.set_applied_fan_mode(FAN_MODE_CUSTOM)
         self.assertFalse(self.panel.split_checkbox.isEnabled())
-        self.panel._apply_mode("auto")
+        self.state.set_applied_fan_mode(FAN_MODE_AUTO)
         self.assertTrue(self.panel.split_checkbox.isEnabled())
 
 

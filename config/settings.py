@@ -347,12 +347,6 @@ SSD_HEALTH_POLL_INTERVAL_S: float = 24 * 60 * 60
 GPU_KEEPER_WATCH_INTERVAL_MS: int = 60_000
 GPU_KEEPER_WATCH_FIRST_DELAY_MS: int = 45_000
 GPU_KEEPER_WATCH_COOLDOWN_S: float = 120.0
-# The hero row must not reflow when the first (asynchronous) reading lands,
-# so the card reserves this many drive lines from construction. Sized for the
-# reference machine's two internal NVMe drives; a third drive grows the card
-# by one line.
-SSD_CARD_RESERVED_ROWS: int = 2
-
 # ==============================================================================
 # 杂项
 # ==============================================================================
