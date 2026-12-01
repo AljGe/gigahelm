@@ -103,36 +103,17 @@ QPushButton#iconGhostButton:pressed { background: $surface_alt; }
 QPushButton#windowControlButton_close:hover { background: $danger; }
 QPushButton#iconGhostButton:focus { background: $hover; }
 
-QFrame#statCard, QFrame#card, QFrame#curveCard { background: $surface; border: 1px solid $border; border-radius: 12px; }
-QLabel#statCaption { font-size: 9pt; font-weight: 600; color: $text_muted; }
-QLabel#statValue { font-size: 24pt; font-weight: 600; color: $text; }
-QLabel#statValue[tone="warn"] { color: $warn; }
-QLabel#statValue[tone="danger"] { color: $danger; }
-QLabel#statValue[tone="muted"] { color: $text_muted; }
-QLabel#statUnit { font-size: 11pt; font-weight: 500; color: $text_muted; }
-QLabel#statFooter { font-size: 9pt; color: $text_muted; }
 QLabel#subtleLabel { font-size: 9pt; color: $text_muted; }
 QLabel#groupHeader { font-size: 9pt; font-weight: 600; color: $text_muted; }
 QLabel#groupHint { font-size: 9pt; color: $text_muted; }
 QLabel#sectionHeader { font-size: 10pt; font-weight: 700; color: $text; }
 
 QLabel#cardTitle { font-size: 12pt; font-weight: 600; color: $text; }
-QLabel#cardDesc { font-size: 9pt; color: $text_muted; }
-QLabel#liveLine { font-size: 9pt; color: $text_muted; }
 QLabel#legendLabel { font-size: 9pt; color: $text_muted; }
-QLabel#railTitle { font-size: 9pt; font-weight: 600; color: $text_muted; }
-QLabel#railModePill { font-size: 9pt; color: $text_muted; background: $surface_alt;
-    border: 1px solid $border; border-radius: 7px; padding: 2px 7px; }
-QFrame#railRow { background: $surface_alt; border: 1px solid $border; border-radius: 10px; }
-QLabel#railName { font-size: 9pt; font-weight: 600; color: $text_muted; }
-QLabel#railValue { font-size: 16pt; font-weight: 600; color: $text; }
-QLabel#railDetail { font-size: 9pt; color: $text_muted; }
-QLabel#railPill { font-size: 9pt; color: $text_muted; background: $surface;
-    border: 1px solid $border; border-radius: 6px; padding: 1px 6px; }
 
 QFrame#segmented { background: $surface_alt; border: 1px solid $border; border-radius: 9px; }
 QFrame#segmented QPushButton { background: transparent; border: none; border-radius: 7px;
-    padding: 8px 18px; font-size: 9pt; font-weight: 600; color: $text_muted; }
+    padding: 6px 14px; font-size: 9pt; font-weight: 600; color: $text_muted; }
 QFrame#segmented QPushButton:hover { color: $text; }
 QFrame#segmented QPushButton:checked { background: $accent; color: $accent_text; }
 QFrame#segmented QPushButton:focus { color: $text; }
@@ -197,6 +178,23 @@ QDialog, QMessageBox { background: $bg; }
 QLineEdit { background: $surface_alt; border: 1px solid $border; border-radius: 8px;
     padding: 6px 8px; color: $text; selection-background-color: $accent; selection-color: $accent_text; }
 QLineEdit:focus { border-color: $accent; }
+
+QFrame#curveCard { background: $surface; border: 1px solid $border; border-radius: 12px; }
+QFrame#plotPanel { background: $surface; border: 1px solid $border_strong; border-radius: 10px; }
+QLabel#plotCaption { font-size: 9pt; font-weight: 600; color: $text_muted; }
+QLabel#readoutName { font-size: 9pt; font-weight: 600; color: $text_muted; }
+QLabel#readoutValue { font-size: 9pt; color: $text; }
+QFrame#systemStrip { background: $surface; border: 1px solid $border; border-radius: 12px; }
+QLabel#stripCaption { font-size: 9pt; font-weight: 600; color: $text_muted; }
+QLabel#stripValue { font-size: 18pt; font-weight: 600; color: $text; }
+QLabel#stripUnit { font-size: 10pt; color: $text_muted; }
+QLabel#stripSecondary { font-size: 9pt; color: $text_muted; }
+QPushButton#headerGhostButton { background: transparent; color: $text_muted; border: 1px solid transparent; }
+QPushButton#headerGhostButton:hover { color: $text; border-color: $border; }
+QPushButton#headerGhostButton:checked { color: $text; border-color: $border_strong; }
+QFrame#segmented QPushButton[variant="cpu"]:checked { background: $curve_cpu; color: $surface; border-color: $curve_cpu; }
+QFrame#segmented QPushButton[variant="gpu"]:checked { background: $curve_gpu; color: $surface; border-color: $curve_gpu; }
+QWidget#advancedPanel { background: $surface; }
 """
 
 

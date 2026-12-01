@@ -87,7 +87,8 @@ from PySide6.QtWidgets import (
     QLayoutItem,
     QScrollArea,
     QDialog,
-    QDialogButtonBox
+    QDialogButtonBox,
+    QWidgetAction
 )
 
 # SVG icon import; may require 'pip install PySide6-Addons'

@@ -24,7 +24,7 @@ THEME_MODES = (THEME_MODE_SYSTEM, THEME_MODE_DARK, THEME_MODE_LIGHT)
 DEFAULT_THEME_MODE: str = THEME_MODE_SYSTEM
 
 # --- 版本 (页脚显示) ---
-APP_VERSION: str = "2.3.2"
+APP_VERSION: str = "2.4.0"
 
 # --- 核心状态常量 ---
 FAN_MODE_BIOS = "bios"
@@ -330,6 +330,23 @@ COMMAND_RELOAD_AND_SHOW: int = 2
 COMMAND_RELOAD_ONLY: int = 3
 COMMAND_CLI_ACTION: int = 4
 
+# ==============================================================================
+# 磁盘健康监控 (core/ssd_health.py)
+# ==============================================================================
+# Health transitions are gradual (months), so the sampler runs on a slow
+# timer: once at startup, then daily. Never fold this into the EC control
+# cycle - enumerating the storage namespace is a COM round-trip with a
+# visible cold start and shares nothing with the thermal path.
+SSD_HEALTH_POLL_INTERVAL_S: float = 24 * 60 * 60
+# GPU keeper supervision. The keeper holds the dGPU at P8; without it the card
+# latches P0 (~32 W at 0 % load) within ~3 s and nothing else brings it back -
+# Task Scheduler's own restart-on-failure did not fire on the reference
+# machine (2026-11-30), so the loop watches the P0 latch signature instead.
+# One NVML read a minute is cheap; the cooldown keeps a broken driver from
+# spawning a keeper every tick.
+GPU_KEEPER_WATCH_INTERVAL_MS: int = 60_000
+GPU_KEEPER_WATCH_FIRST_DELAY_MS: int = 45_000
+GPU_KEEPER_WATCH_COOLDOWN_S: float = 120.0
 # ==============================================================================
 # 杂项
 # ==============================================================================

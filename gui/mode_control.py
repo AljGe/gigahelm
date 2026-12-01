@@ -1,18 +1,18 @@
 # -*- coding: utf-8 -*-
-"""
-BaseControlPanel: the shared vertical card behind fan and battery control.
+"""ModeControl: the mode selector plus its custom-value row, without chrome.
 
-The card shows, from top to bottom, a title, a one-line description, a
-segmented mode switch, the value the hardware is *currently* using, and the
-custom-speed slider. User intent flows to `ProfileManager`; display state is
-driven exclusively by `AppState` so the UI can never disagree with the EC.
+Shared row behind the fan overlay panel and the battery section of the system
+strip. User intent flows to `ProfileManager`; display state is driven
+exclusively by `AppState` so the UI can never disagree with the EC.
+
+The row hides itself in every mode that has no custom value to edit, and
+announces that with `content_changed` so a host panel can shrink to fit.
 """
 
 from typing import Any, Dict, Optional
 
 from .qt import (
-    QFrame, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSlider, QTimer, Qt, Slot,
-    QSizePolicy,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSlider, QTimer, Qt, Slot, Signal,
 )
 from .tooltip_manager import tooltip_manager
 from .segmented_control import SegmentedControl
@@ -22,8 +22,10 @@ from core.state import AppState
 from core.profile_manager import ProfileManager
 
 
-class BaseControlPanel(QFrame):
-    """Vertical control card; subclasses supply the config dict and live text."""
+class ModeControl(QWidget):
+    """Segmented mode switch; the slider row exists only in the custom mode."""
+
+    content_changed = Signal()
 
     def __init__(
         self,
@@ -31,21 +33,20 @@ class BaseControlPanel(QFrame):
         state: AppState,
         profile_manager: ProfileManager,
         parent: Optional[QWidget] = None,
+        horizontal: bool = False,
     ):
         super().__init__(parent)
         self.config = config
         self.state = state
         self.profile_manager = profile_manager
+        self._horizontal = horizontal
         self._mode: str = ""
-        # The control row shows the user's stored value for this profile, not
-        # the EC's applied duty: in Auto/BIOS the applied number is a different
+        # The row shows the user's stored value for this profile, not the
+        # EC's applied duty: in Auto/BIOS the applied number is a different
         # quantity ("Custom speed 80 %" while the stored custom speed is 40).
-        # Applied state stays on the hero tiles and the live line.
         self._profile: Optional[Any] = None
         self._profile_value_signal = self.config["profile_value_attr"] + "_changed"
-
-        self.setObjectName("card")
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self._profile_mode_signal = self.config["profile_mode_attr"] + "_changed"
 
         self.slider_debounce_timer = QTimer(self)
         self.slider_debounce_timer.setSingleShot(True)
@@ -58,18 +59,9 @@ class BaseControlPanel(QFrame):
 
     # ------------------------------------------------------------------ UI ---
     def _init_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
+        layout = (QHBoxLayout if self._horizontal else QVBoxLayout)(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-
-        self.card_title_label = QLabel(tr(self.config["card_title_key"]), self)
-        self.card_title_label.setObjectName("cardTitle")
-        layout.addWidget(self.card_title_label)
-
-        self.card_desc_label = QLabel(tr(self.config["card_desc_key"]), self)
-        self.card_desc_label.setObjectName("cardDesc")
-        self.card_desc_label.setWordWrap(True)
-        layout.addWidget(self.card_desc_label)
 
         self.segmented = SegmentedControl(self)
         for mode_name, text_key in self.config["radio_configs"]:
@@ -77,26 +69,22 @@ class BaseControlPanel(QFrame):
         self.segmented.set_tooltip_key(self.config["mode_tooltip_key"])
         layout.addWidget(self.segmented)
 
-        self.live_line_label = QLabel("", self)
-        self.live_line_label.setObjectName("liveLine")
-        self.live_line_label.setWordWrap(True)
-        layout.addWidget(self.live_line_label)
-
-        slider_row = QHBoxLayout()
+        self.slider_row_widget = QWidget(self)
+        slider_row = QHBoxLayout(self.slider_row_widget)
         slider_row.setContentsMargins(0, 0, 0, 0)
         slider_row.setSpacing(8)
 
-        self.slider_label = QLabel(tr(self.config["slider_label_key"]), self)
+        self.slider_label = QLabel(tr(self.config["slider_label_key"]), self.slider_row_widget)
         self.slider_label.setObjectName("subtleLabel")
         slider_row.addWidget(self.slider_label)
 
-        self.slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.slider = QSlider(Qt.Orientation.Horizontal, self.slider_row_widget)
         self.slider.setRange(*self.config["slider_range"])
         self.slider_label.setBuddy(self.slider)
         self.slider.setAccessibleName(tr(self.config["slider_label_key"]))
         slider_row.addWidget(self.slider, 1)
 
-        self.value_label = EditableLabel(unit=tr("percent_unit"), parent=self)
+        self.value_label = EditableLabel(unit=tr("percent_unit"), parent=self.slider_row_widget)
         self.value_label.setObjectName("valuePill")
         self.value_label.label.setObjectName("valuePill")
         self.value_label.setMinimumWidth(48)
@@ -105,13 +93,8 @@ class BaseControlPanel(QFrame):
         self.value_label.setAccessibleName(tr("editable_label_tooltip"))
         slider_row.addWidget(self.value_label)
 
-        layout.addLayout(slider_row)
-
-        self.mode_hint_label = QLabel("", self)
-        self.mode_hint_label.setObjectName("groupHint")
-        self.mode_hint_label.setWordWrap(True)
-        self.mode_hint_label.hide()
-        layout.addWidget(self.mode_hint_label)
+        layout.addWidget(self.slider_row_widget)
+        layout.addStretch(1)
 
         tooltip_manager.register(self.slider, self.config["slider_tooltip_key"])
         tooltip_manager.register(self.value_label, "editable_label_tooltip")
@@ -127,36 +110,24 @@ class BaseControlPanel(QFrame):
         getattr(self.state, self.config["app_state_mode_attr"] + "_changed").connect(
             self._update_mode_display
         )
-        getattr(self.state, self.config["app_state_value_attr"] + "_changed").connect(
-            self._update_value_display
-        )
         self.state.active_profile_changed.connect(self._on_active_profile_changed)
 
-        if self.config.get("is_fan_control", False):
-            self.state.is_fan_control_panel_enabled_changed.connect(
-                self._on_fan_control_enabled_changed
-            )
-
-        self._connect_live_signals()
         self._bind_profile(self.state.get_active_profile())
-
-    def _connect_live_signals(self) -> None:
-        """Hook for subclasses: subscribe to the signals their live row shows."""
 
     # ------------------------------------------------------------ intent ---
     def _bind_profile(self, profile: Optional[Any]) -> None:
-        """Follow the active profile's stored value so the slider shows the
-        user's setting in every mode, not the EC's current applied duty."""
+        """Follow the active profile's stored value and mode."""
         if self._profile is not None:
-            try:
-                getattr(self._profile, self._profile_value_signal).disconnect(
-                    self._on_profile_value_changed)
-            except (AttributeError, RuntimeError):
-                pass
+            for signal_name, slot in ((self._profile_value_signal, self._on_profile_value_changed),
+                                      (self._profile_mode_signal, self._update_slider_visibility)):
+                try:
+                    getattr(self._profile, signal_name).disconnect(slot)
+                except (AttributeError, RuntimeError):
+                    pass
         self._profile = profile
         if profile is not None:
-            getattr(profile, self._profile_value_signal).connect(
-                self._on_profile_value_changed)
+            getattr(profile, self._profile_value_signal).connect(self._on_profile_value_changed)
+            getattr(profile, self._profile_mode_signal).connect(self._update_slider_visibility)
 
     @Slot(int)
     def _on_profile_value_changed(self, value: int) -> None:
@@ -179,6 +150,7 @@ class BaseControlPanel(QFrame):
         self.slider_debounce_timer.stop()
         self._bind_profile(self.state.get_active_profile())
         self._apply_value(self._profile_value())
+        self._update_slider_visibility()
 
     @Slot(str)
     def _on_mode_selected(self, mode_name: str) -> None:
@@ -222,28 +194,16 @@ class BaseControlPanel(QFrame):
 
     # ------------------------------------------------------------ display ---
     def _refresh_from_app_state(self) -> None:
-        """Push the current mode and this profile's stored value into the card."""
+        """Push the current mode and this profile's stored value into the row."""
         mode_getter = getattr(self.state, "get_" + self.config["app_state_mode_attr"])
         self._apply_mode(mode_getter())
         self._apply_value(self._profile_value())
-        self._update_live_display()
+        self._update_slider_visibility()
 
     @Slot(str)
     def _update_mode_display(self, mode: str) -> None:
         self._apply_mode(mode)
-        self._update_live_display()
-
-    @Slot(int)
-    def _update_value_display(self, value: int) -> None:
-        # Applied duty drives the live line and the hero tiles, never the
-        # slider: a readback landing mid-drag used to move the handle away
-        # from the user's finger.
-        self._update_live_display()
-
-    @Slot(bool)
-    def _on_fan_control_enabled_changed(self, enabled: bool) -> None:
-        self._apply_enablement()
-        self._update_live_display()
+        self._update_slider_visibility()
 
     def _apply_mode(self, mode: str) -> None:
         self._mode = mode
@@ -253,18 +213,11 @@ class BaseControlPanel(QFrame):
     def _apply_enablement(self) -> None:
         """The mode selector must stay usable in BIOS mode so the user can leave it."""
         in_custom_mode = self._mode == self.config["custom_mode_name"]
-        slider_enabled = in_custom_mode
-
         # Never disable the segmented control: BIOS is a mode, not a dead end.
         self.segmented.setEnabled(True)
-        self.slider_label.setEnabled(slider_enabled)
-        self.slider.setEnabled(slider_enabled)
-        self.value_label.setEnabled(slider_enabled)
-        hint_key = self.config.get("disabled_hint_key")
-        hint = tr(hint_key) if (hint_key and not slider_enabled) else ""
-        if self.mode_hint_label.text() != hint:
-            self.mode_hint_label.setText(hint)
-        self.mode_hint_label.setVisible(bool(hint))
+        self.slider_label.setEnabled(in_custom_mode)
+        self.slider.setEnabled(in_custom_mode)
+        self.value_label.setEnabled(in_custom_mode)
 
     def _apply_value(self, value: int) -> None:
         if value < 0:
@@ -282,19 +235,18 @@ class BaseControlPanel(QFrame):
         self.value_label.setAccessibleName(
             f"{self.slider_label.text().rstrip(':')}: {value}{tr('percent_unit')}")
 
-    def _update_live_display(self) -> None:
-        """Refresh the detail line; the cards override this with their own."""
-        self.live_line_label.setText("")
-
-    @staticmethod
-    def _optional_count(value: int) -> str:
-        """Format an optional integer that uses -1 for 'unknown'."""
-        return tr("value_not_available") if value < 0 else str(value)
+    def _update_slider_visibility(self, *_args) -> None:
+        """The custom-value row only exists while the profile asks for it."""
+        profile = self._profile or self.state.get_active_profile()
+        visible = (profile is not None
+                   and profile.get_value(self.config["profile_mode_attr"], None)
+                   == self.config["custom_mode_name"])
+        if self.slider_row_widget.isHidden() == visible:
+            self.slider_row_widget.setVisible(visible)
+            self.content_changed.emit()
 
     # ------------------------------------------------------------- i18n ----
     def retranslate_ui(self) -> None:
-        self.card_title_label.setText(tr(self.config["card_title_key"]))
-        self.card_desc_label.setText(tr(self.config["card_desc_key"]))
         for mode_name, text_key in self.config["radio_configs"]:
             self.segmented.set_segment_text(mode_name, tr(text_key))
         self.slider_label.setText(tr(self.config["slider_label_key"]))

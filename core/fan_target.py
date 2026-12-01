@@ -4,7 +4,9 @@
 Kept free of Qt and hardware so every rule is unit-testable.
 """
 
-from typing import List, Optional, Tuple
+from collections import deque
+from statistics import median
+from typing import Deque, List, Optional, Tuple
 
 from .interpolation import clip
 from config.settings import (
@@ -49,6 +51,50 @@ def guard_floor(temp: Optional[float],
         if temp < t1:
             return int(round(d0 + (temp - t0) * (d1 - d0) / (t1 - t0)))
     return int(thresholds[-1][1])
+
+
+GUARD_MEDIAN_WINDOW = 3
+
+
+class GuardInputMedian:
+    """Median-of-N over the raw EC temperature that feeds ``guard_floor``.
+
+    A single-sample spike must not move the floor.  Measured 2026-11-30 on
+    the reference machine: the EC CPU reading swings 57 <-> 87 degC between
+    control ticks while per-core load never exceeds 25 % (16 cores, raw
+    counter deltas), and the guard anchors (80 -> 40 %, 85 -> 60 %,
+    90 -> 80 %) turn that input into 36-68 % duty hunting at idle that the
+    2 % target hysteresis cannot absorb.  A median rejects the isolated
+    spike and follows a sustained rise with at most one tick of lag (1.5 s),
+    which the independent 0.5 s ThermalGuardWatchdog thread (raw temps, own
+    thread) already covers for real thermal events.
+
+    Fault semantics are unchanged: error samples pass straight through and
+    never enter the window.  During warm-up (< size samples) the newest
+    maximum is used, so the floor never sits below what the raw sample asks
+    for.
+    """
+
+    def __init__(self, size: int = GUARD_MEDIAN_WINDOW):
+        self._size = max(1, int(size))
+        self._window: Deque[float] = deque(maxlen=self._size)
+
+    def push(self, value: Optional[float]) -> float:
+        if value is None:
+            return TEMP_READ_ERROR_VALUE
+        try:
+            temp = float(value)
+        except (TypeError, ValueError):
+            return TEMP_READ_ERROR_VALUE
+        if temp == TEMP_READ_ERROR_VALUE or temp < 0:
+            return TEMP_READ_ERROR_VALUE
+        self._window.append(temp)
+        if len(self._window) < self._size:
+            return max(self._window)
+        return float(median(self._window))
+
+    def reset(self) -> None:
+        self._window.clear()
 
 
 def select_fan_target(

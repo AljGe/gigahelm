@@ -6,10 +6,11 @@
 
 import os
 import sys
+import threading
 import time
 from typing import Optional, List, Any, Callable, Dict
 
-from gui.qt import QObject, Slot, QTimer
+from gui.qt import QObject, Signal, Slot, QTimer
 
 from .wmi_interface import WMIInterface, WMIError
 from .auto_temp_controller import AutoTemperatureController
@@ -18,15 +19,22 @@ from .fan_duty import percent_to_raw, effective_percent
 from .fan_ramp import UP_STEP_PERCENT, next_fan_percent, next_target
 from .fan_trace import ChannelTrace, FanCycleTrace
 from .fan_target import (
-    FAULT_TARGET_BOTH, FAULT_TARGET_ONE, guard_floor, select_fan_target,
-    select_per_fan_targets,
+    FAULT_TARGET_BOTH, FAULT_TARGET_ONE, GuardInputMedian, guard_floor,
+    select_fan_target, select_per_fan_targets,
 )
 from .thermal_guard import ThermalGuardWatchdog
 from .gpu_power import feedforward_offset
 from .noise_shaping import anti_beat_detune, fan_load_assist, twin_wake
+from .ssd_health import SsdHealthSampler
+from .gpu_supervisor import (
+    GpuKeeperSupervisor, keeper_task_state, read_gpu_nvml, start_keeper_task,
+)
 from tools.localization import tr
 from config.settings import (
     FAN_MODE_BIOS, FAN_MODE_AUTO, FAN_MODE_CUSTOM, FAN_MODE_UNKNOWN,
+    SSD_HEALTH_POLL_INTERVAL_S,
+    GPU_KEEPER_WATCH_INTERVAL_MS, GPU_KEEPER_WATCH_FIRST_DELAY_MS,
+    GPU_KEEPER_WATCH_COOLDOWN_S,
     CHARGE_POLICY_CUSTOM, BATTERY_POLICY_CODES, BATTERY_CODE_POLICIES,
     CHARGE_POLICY_READ_ERROR_VALUE, CHARGE_THRESHOLD_READ_ERROR_VALUE,
     CHARGE_WATCH_INTERVAL_MS,
@@ -56,6 +64,13 @@ FanTable = List[List[int]]
 
 class AppServices(QObject):
     """中心化服务层，管理所有后端控制器并响应应用状态的变化。"""
+
+    # Drive health is a slow, GUI-irrelevant read: the worker thread emits the
+    # finished reading and whoever owns the card decides how to show it. Kept
+    # out of AppState because nothing else keys off it (no fan/charge policy
+    # consumes drive health) and the sampler must not run on the GUI thread.
+    ssd_sample_ready = Signal(object)   # list[dict] from SsdHealthSampler
+    ssd_warning = Signal(str)           # one-shot degradation message
 
     def __init__(self, state: AppState, parent: Optional[QObject] = None):
         super().__init__(parent)
@@ -100,6 +115,51 @@ class AppServices(QObject):
         self._gpu_ctrl_temp: Optional[float] = None
         self._cpu_guard_floor = 0
         self._gpu_guard_floor = 0
+        # Median-of-3 over the RAW temps that feed the guard floors: the EC's
+        # CPU reading spikes ~30 degC between ticks at idle on this chassis,
+        # and the floor anchors turn a single spike into 20-30 % of duty
+        # hunting (see fan_target.GuardInputMedian).  Raw-with-median, not
+        # EMA, keeps the floor's fast attack on a real rise.
+        self._cpu_guard_input = GuardInputMedian()
+        self._gpu_guard_input = GuardInputMedian()
+        # Drive health: daily tick plus one read a few seconds after launch, in
+        # its own daemon thread (the probe opens its own COM apartment, see
+        # ssd_health._open_storage_namespace). One read at a time; the sampler
+        # itself also refuses early calls, so a timer drift cannot stack reads.
+        self._ssd_sampler = SsdHealthSampler()
+        self._ssd_poll_running = False
+        self._ssd_timer = QTimer(self)
+        self._ssd_timer.setInterval(max(1, int(SSD_HEALTH_POLL_INTERVAL_S * 1000)))
+        self._ssd_timer.timeout.connect(self._schedule_ssd_poll)
+        self._ssd_timer.start()
+        # First read shortly after launch; parented single-shot timer rather
+        # than QTimer.singleShot so a destroyed AppServices cannot leave a
+        # dangling callback behind (that crashed the offscreen test teardown).
+        self._ssd_first_timer = QTimer(self)
+        self._ssd_first_timer.setSingleShot(True)
+        self._ssd_first_timer.timeout.connect(self._schedule_ssd_poll)
+        self._ssd_first_timer.start(8000)
+        # GPU keeper supervision: the keeper holds the dGPU at P8 and nothing
+        # restarts it if it dies (Task Scheduler restart-on-failure did not
+        # fire, measured 2026-11-30). Watches the latch signature, not the
+        # process, so a keeper that never got a context is caught too.
+        self._gpu_supervisor = GpuKeeperSupervisor(
+            read_gpu=read_gpu_nvml,
+            start_task=start_keeper_task,
+            task_state=keeper_task_state,
+            log=self._log_control_event,
+            cooldown_s=GPU_KEEPER_WATCH_COOLDOWN_S,
+        )
+        self._gpu_supervisor_running = False
+        self._gpu_supervisor_timer = QTimer(self)
+        self._gpu_supervisor_timer.setInterval(GPU_KEEPER_WATCH_INTERVAL_MS)
+        self._gpu_supervisor_timer.timeout.connect(self._schedule_gpu_supervisor_check)
+        self._gpu_supervisor_timer.start()
+        self._gpu_supervisor_first_timer = QTimer(self)
+        self._gpu_supervisor_first_timer.setSingleShot(True)
+        self._gpu_supervisor_first_timer.timeout.connect(
+            self._schedule_gpu_supervisor_check)
+        self._gpu_supervisor_first_timer.start(GPU_KEEPER_WATCH_FIRST_DELAY_MS)
         # Monotonic timestamp of the last successful control cycle; read by
         # the thermal-guard thread (via _loop_alive_age_s) to stand down
         # while the loop itself is applying the guard floors.
@@ -226,6 +286,46 @@ class AppServices(QObject):
         self.state.set_controller_status_message("")
         return True
 
+    # ----------------------------------------------------------- drive health ---
+    def _schedule_ssd_poll(self) -> None:
+        """Kick one drive-health read on its own thread."""
+        if self._ssd_poll_running or self._is_shutting_down:
+            return
+        threading.Thread(target=self._poll_ssd_health, daemon=True,
+                         name="SsdHealthProbe").start()
+
+    def _poll_ssd_health(self) -> None:
+        self._ssd_poll_running = True
+        try:
+            sample = self._ssd_sampler.sample()
+        except Exception as error:  # the one place a probe bug must not escape
+            print(f"SSD health sample failed: {error}", file=sys.stderr)
+            sample = None
+        finally:
+            self._ssd_poll_running = False
+        if sample is None:
+            return  # not due: keep whatever the card already shows
+        self.ssd_sample_ready.emit(sample.drives)
+        if sample.warning:
+            self.ssd_warning.emit(sample.warning)
+
+    # --------------------------------------------------------- gpu keeper ---
+    def _schedule_gpu_supervisor_check(self) -> None:
+        """Run one supervision pass off the GUI thread (NVML + schtasks I/O)."""
+        if self._gpu_supervisor_running or self._is_shutting_down:
+            return
+        threading.Thread(target=self._run_gpu_supervisor_check, daemon=True,
+                         name="GpuKeeperSupervisor").start()
+
+    def _run_gpu_supervisor_check(self) -> None:
+        self._gpu_supervisor_running = True
+        try:
+            self._gpu_supervisor.check()
+        except Exception as error:  # never let supervision break the loop
+            print(f"GPU keeper supervision failed: {error}", file=sys.stderr)
+        finally:
+            self._gpu_supervisor_running = False
+
     def shutdown(self):
         """执行优雅关机程序。崩溃紧急锁存后不再把风扇交还 BIOS。"""
         if self._is_shutting_down:
@@ -241,6 +341,8 @@ class AppServices(QObject):
             self._resume_timer.stop()
         self._charge_watch_timer.stop()
         self._recovery_timer.stop()
+        self._ssd_timer.stop()
+        self._gpu_supervisor_timer.stop()
         if self.state.get_applied_fan_mode() != FAN_MODE_BIOS and not self._fan_emergency_latched():
             print("Graceful exit: handing fan control back to BIOS...")
             try:
@@ -761,8 +863,12 @@ class AppServices(QObject):
             # The floor curve is continuous (core/fan_target.guard_floor), so
             # integer sensor noise becomes a +-4 % duty wiggle that the 2 %
             # target hysteresis absorbs - no engage/release state to carry.
-            self._cpu_guard_floor = guard_floor(cpu_temp)
-            self._gpu_guard_floor = guard_floor(gpu_temp)
+            # The raw sample goes through a median-of-3 first: on this chassis
+            # the EC CPU reading steps 57 <-> 87 degC at idle (2026-11-30,
+            # <=25 % per-core load), and the 30 degC swing straight into the
+            # anchors hunted the CPU channel 36-68 % (see GuardInputMedian).
+            self._cpu_guard_floor = guard_floor(self._cpu_guard_input.push(cpu_temp))
+            self._gpu_guard_floor = guard_floor(self._gpu_guard_input.push(gpu_temp))
             # Split fan control: each EC channel follows its own die's curve.
             # Auto-mode only (the UI toggle is disabled outside auto); custom
             # mode keeps one slider driving both channels.

@@ -133,9 +133,9 @@ class MainWindow(QMainWindow):
     def init_ui(self):
         self.setWindowTitle(tr("window_title"))
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
-        # Wide enough for the two-column dashboard (its layout minimum is
-        # ~882 px); a narrower minimum turned the editor into a horizontally
-        # scrolling page. Height stays free: vertical scrolling is fine.
+        # The chart is the page, so the layout minimum is small; 900 px keeps
+        # the battery strip from eliding its health and drive lines. Height
+        # stays free: vertical scrolling is fine.
         self.setMinimumSize(900, 480)
         main_container = QWidget()
         main_container.setObjectName("mainContainer")

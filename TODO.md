@@ -10,8 +10,9 @@ kept running there until this lands; see `ssd_watch.ps1` / `ssd_watch_task.xml`)
   The deployed app runs `RunLevel HighestAvailable`, so it can additionally read
   `Get-StorageReliabilityCounter` (`Wear` = NVMe "Percentage Used", `Temperature`, error counts)
   that an unelevated process gets denied — better than the standalone version.
-- **Display:** dashboard stat card (battery-card style footer pattern): per-drive
-  `Healthy / Warning / Unhealthy`, wear %, temperature.
+- **Display:** one line in the bottom system strip: the worst drive's
+  `Healthy / Warning / Unhealthy`, wear %, temperature; every drive listed in
+  that line's tooltip.
 - **Warning path:** toast + WARN log entry when any drive leaves `Healthy` (WinRT
   `ToastNotificationManager`, PowerShell `AppId` pattern proven in the standalone script);
   no toast on the healthy path.
@@ -44,11 +45,12 @@ Endurance: all-core median discharge 99.1 W → ~54 min from 90 % on battery.
    all-core load — collapsed states, not real curves). Re-run
    `bench.py --phase profiles --power ac --quick --resume --reps 1 --out
    results/bench-ac2.jsonl`, re-merge, regenerate `report.md`. ~25 min, one UAC.
-3. **Align app RPM decode with the harness.** App `_validate_rpm` decodes a
-   stalled-fan word (e.g. raw 12) as 3072 RPM → stall detection half-blind.
-   Harness `ec_probe.decode_rpm` has the correct raw-plausible-first rule
-   (raw 0..8000 trusted, else byte-swap, ≤50 → 0, else −1). Port + regression
-   test + rebuild. ~10 lines; the one remaining safety blind spot.
+3. **Align app RPM decode with the harness — DONE (verified 2026-11-30).**
+   `WMIInterface._validate_rpm` now implements the harness rule verbatim
+   (raw 0..8000 trusted, else byte-swap, ≤50 → fans-off, else error) and its
+   docstring names `ec_probe.decode_rpm` as the reference. No port left; the
+   remaining item here would be a dedicated regression test for a stalled
+   word (raw 12 → 0 RPM), which `tests/test_fan_duty.py` does not cover yet.
 4. **Bounded COM calls in the WMI worker.** `_execute_wmi_method` has no
    timeout; a truly hung EC call blocks the worker until the 8 s cycle-watchdog
    rebuild (churns under sustained load). Priority fix makes this rare, but a
@@ -99,6 +101,21 @@ Endurance: all-core median discharge 99.1 W → ~54 min from 90 % on battery.
    (dual band −77.8 vs −73.3 dB, GPU fan off, +0.0 °C CPU) — installed
    Silent now runs `split_fan_control: true` (verified).
 
+   **2026-11-30 — the flapping was measured on the real machine, and it is
+   max-of-cores, not a mailbox artifact.** HWiNFO64 (MSR path) at the same
+   moment: per-core 61–93 °C with `CPU Package` 84 °C at 20 % total / 41 %
+   max-thread load, `Core 5` at **93 °C = 7 °C to TjMax**, thermal-throttling
+   flag set on the active cores (TjMax 100 °C). The EC's single CPU value
+   tracks the hottest core, so 57 ↔ 87–93 °C between 1.5 s ticks is expected,
+   not broken. Shipped `fan_target.GuardInputMedian` — median-of-3 on the
+   **guard input only** (curve path keeps the EMA; error samples pass through
+   untouched; warm-up returns the newest max) — wired before both
+   `guard_floor` calls in `app_services`. Chosen over the "fast up / 8-point
+   decay" sketch because that leaves the upward spike itself in the loop,
+   while the 0.5 s `ThermalGuardWatchdog` (raw temps, own thread) already
+   covers a genuine step within one poll. Tests: `tests/test_guard_median.py`.
+   Still open: post-deploy idle trace to confirm the 36–68 % hunting is gone.
+
 10. **Guard stands down while the loop cycles (2026-11-19, second pass).**
     A day of real use on the continuous floors still logged 820 CPU forces
     (0 GPU): the loop and the guard sample CPU temperature independently,
@@ -114,11 +131,19 @@ Endurance: all-core median discharge 99.1 W → ~54 min from 90 % on battery.
     a burst of forces now means a genuine loop stall and pairs with
     `cycle failed` lines in `control_loop.log`.
 
+11. **`%TEMP%\gigahelm-batterytile-*` never cleaned up (2026-11-30).** 34
+    empty directories from one 18:41–18:42 burst. One `shutil.rmtree` of the
+    prefix on startup (best-effort, ignore errors) is enough.
+
 ### Not worth optimizing (measured)
 
-- 90 °C ceiling in software: no curve beats physics on AC; perf counter showed
-  no throttling below turbo (min 120–160 %), so nothing is lost at 90 °C.
-  Lower temps = repaste/airflow, not code.
+- 90 °C ceiling in software: no curve beats physics on AC. **Throttling does
+  occur though** — the old "no throttling below turbo, min 120–160 %" note came
+  from `\Processor Information\% Processor Performance`, the counter that is
+  broken on this chassis (see below). HWiNFO64 (MSR) 2026-11-30 at 20 % total /
+  41 % max-thread load: package 84 °C, hottest core 93 °C = 7 °C to TjMax,
+  thermal-throttling flag set on the active cores. Lower temps = repaste, not
+  code.
 - Charge-limit code: custom 80 % (Tuned Battery) is already longevity-optimal;
   Gaming/Silent sit at 83/84 % — aligning those down is a preference, not code.
 - Battery curve refinement: already validated on battery (both trials PASS,

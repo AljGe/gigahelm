@@ -74,6 +74,19 @@ if "--gpu-keeper" in _EARLY_ARGS:
         print(f"gpu-keeper failed: {error!r}", file=sys.stderr)
         sys.exit(1)
 
+if _EARLY_ARGS.intersection({"--gpu-battery", "--gpu-on"}):
+    # Device state changes need admin (Disable-PnpDevice); the GpuBattery
+    # logon task already carries Highest, so this only matters for manual runs.
+    from tools.system_utils import is_admin, run_as_admin
+    if os.name == "nt" and not is_admin():
+        run_as_admin(EXECUTABLE_PATH, BASE_DIR)
+        sys.exit(1)
+
+    from core.gpu_battery import run_battery_mode, run_force_on
+    if "--gpu-on" in _EARLY_ARGS:
+        sys.exit(run_force_on())
+    sys.exit(run_battery_mode())
+
 if _EARLY_ARGS.intersection({"--revert-bios", "--emergency-fan"}):
     from tools.system_utils import is_admin, run_as_admin
     if os.name == "nt" and not is_admin():
@@ -367,6 +380,13 @@ def main():
 
         if os.name == 'nt':
             main_window.window_initialized_signal.connect(write_hwnd_to_shared_memory)
+
+        # Drive health: the sampler runs off-thread and emits; the strip is a
+        # pure view, so both connections are one-liners here.
+        app_services.ssd_sample_ready.connect(main_window.dashboard.system_strip.set_drives)
+        app_services.ssd_warning.connect(
+            lambda message: main_window._show_cli_notification(
+                "stat_ssd_caption", message, critical=True))
 
     except Exception as init_error:
         handle_exception(type(init_error), init_error, init_error.__traceback__)

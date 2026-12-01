@@ -117,13 +117,34 @@ Why it exists: on NVIDIA 621.x, when an Optimus dGPU drives no display and **no*
 
 Trade-off: the card stays powered (D0) while the helper runs, so D3cold is impossible. That is only acceptable while the platform refuses D3cold anyway — measured on the reference machine, it never reaches P8 or D3 by itself, on AC *or* battery (AC: P0 / 1545 MHz / 7001 MHz, 32.7 W, 130 W limit; DC: P3 / 6001 MHz, ~20 W, 55 W limit), and the helper brings both rails to P8 (≈12.3 W AC, ≈11.8 W DC). Remove the helper once a driver demotes in the zero-client state on its own. Costs ~140 MiB VRAM and no CPU.
 
-Suggested logon task (windowed build, so no console flashes; no elevation prompt because the task itself runs with highest privileges):
+Register the logon task with the shipped installer (windowed build, so no console flashes; no elevation prompt because the task itself runs with highest privileges):
 
+```powershell
+tools\install_gpu_keeper_task.ps1 -InstallDir C:\Tools\Gigahelm   # elevated, idempotent
 ```
-schtasks /create /tn "GpuKeeper" /tr "\"C:\Tools\Gigahelm\Gigahelm.exe\" --gpu-keeper" /sc onlogon /rl highest
-```
+
+It registers `GpuKeeper` with `RestartCount 999` / 1-minute interval, `IgnoreNew` instances, unlimited run time, and "start on battery allowed".
+
+**Task Scheduler's restart-on-failure is not sufficient on this platform** — measured 2026-11-30: the keeper was force-killed, the task went `Ready` and stayed there for three minutes with `RestartCount 999`; nothing came back and the dGPU sat at P0 ~32 W. The real watchdog is therefore in the app: `core/gpu_supervisor.py` runs every 60 s from `AppServices`, reads NVML, and when it sees the latch signature (**P0/P3, ≤ 8 MiB VRAM, no compute or graphics client**) it starts the `GpuKeeper` task — once per 120 s at most, and never when the task is disabled or missing. Watching the symptom instead of the process also catches the "keeper alive but it never got a CUDA context" case. Restarts are logged to `control_loop.log` as `GPU keeper restart #n: dGPU latched P0 0 MiB, no client`.
 
 If your machine does reach D3cold on battery, also enable Task Scheduler's *"Stop if the computer switches to battery power"* so the helper stays off on DC.
+
+### GPU battery mode (`--gpu-battery`)
+
+`Gigahelm.exe --gpu-battery` is a second GUI-less mode: it follows the power source and disables the dGPU PCI device while the machine runs on battery, so the card costs **0 W** instead of the 11-17 W it draws in P8 (30-33 W when the P0 latch is active). Plugging back in re-enables the device, then starts the `GpuKeeper` task and waits for `P8` before logging success; the keeper is stopped before the device disappears and only started after it is back, because a keeper started while the device is absent never creates a CUDA context.
+
+Guard: while a second desktop-attached display exists the device stays enabled - its HDMI/mini-DP connectors are wired to the dGPU and cannot report a hot-plug once the device is off the bus. Consequence: plugging a monitor in *while* on battery does nothing. `Gigahelm.exe --gpu-on` forces the enabled state once (device + keeper) and is the escape hatch for that case; unplugging afterwards disables it again on the next power transition.
+
+The power source is debounced over 3 samples (2 s apart) because the EC reports spurious transitions; a flapping source never thrashes the device. Needs elevation (`Disable-PnpDevice` level), which the logon task below provides. Leaves the device enabled when the loop stops.
+
+Suggested logon task with the battery settings that schtasks' CLI cannot set:
+
+```powershell
+$action  = New-ScheduledTaskAction -Execute 'C:\Tools\Gigahelm\Gigahelm.exe' -Argument '--gpu-battery'
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+$set     = New-ScheduledTaskSettingsSet -DisallowStartIfOnBatteries:$false -StopIfGoingOnBatteries:$false -ExecutionTimeLimit 0 -AllowStartIfOnBatteries
+Register-ScheduledTask -TaskName 'GpuBattery' -Action $action -Trigger $trigger -Settings $set -RunLevel Highest -Force
+```
 
 ### Scope of Application
 This application is primarily designed for **Gigabyte laptops** that expose fan and battery controls through their WMI interface. While it may work on other brands or models with similar WMI implementations, compatibility is not guaranteed. It is built for **Windows operating systems**.
