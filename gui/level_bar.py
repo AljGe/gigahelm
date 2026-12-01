@@ -72,10 +72,12 @@ class LevelBar(QWidget):
 
         if self._marker is not None:
             # Halo first so the tick reads over both the fill and the track.
+            # 3 px of tick on a 110 px bar is the smallest mark that still
+            # reads at a glance; the 5 px halo separates it from the fill.
             x = rect.left() + rect.width() * self._marker
-            x = max(rect.left() + 1.5, min(rect.right() - 1.5, x))
+            x = max(rect.left() + 2.5, min(rect.right() - 2.5, x))
             painter.setBrush(self._marker_halo)
-            painter.drawRect(QRectF(x - 2.0, rect.top() - 1.0, 4.0, rect.height() + 2.0))
+            painter.drawRect(QRectF(x - 2.5, rect.top() - 1.0, 5.0, rect.height() + 2.0))
             painter.setBrush(self._marker_color)
-            painter.drawRect(QRectF(x - 1.0, rect.top() - 1.0, 2.0, rect.height() + 2.0))
+            painter.drawRect(QRectF(x - 1.5, rect.top() - 1.0, 3.0, rect.height() + 2.0))
         painter.end()

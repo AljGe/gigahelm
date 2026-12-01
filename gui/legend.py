@@ -16,10 +16,11 @@ from tools.localization import tr
 
 
 class LegendSwatch(QWidget):
-    """Tiny fixed-size swatch for the curve legend: line (CPU/GPU), hollow
-    ring (EMA operating point), dashed line (safety floor), applied duty dots,
-    the EC min-spin band or the mirrored envelope. Reads the palette at paint
-    time, so a theme change only needs an update()."""
+    """Tiny fixed-size swatch for the curve legend: line plus draggable point
+    (CPU/GPU), hollow ring (EMA operating point), dashed line (safety floor),
+    applied duty dots, fixed duty (Custom), the EC min-spin band or the
+    mirrored envelope. Reads the palette at paint time, so a theme change only
+    needs an update()."""
 
     def __init__(self, kind: str, theme: ThemeManager, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -36,6 +37,12 @@ class LegendSwatch(QWidget):
             color = palette.curve_cpu if self._kind == "cpu" else palette.curve_gpu
             painter.setPen(QPen(QColor(color), 2))
             painter.drawLine(QPointF(0, y), QPointF(self.width(), y))
+            # The draggable control point, drawn exactly as the curve draws it
+            # (filled dot, surface ring) so the legend accounts for the dots.
+            painter.setPen(QPen(QColor(palette.surface), 1.5))
+            painter.setBrush(QColor(color))
+            painter.drawEllipse(QPointF(self.width() - 3, y), 2.4, 2.4)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
         elif self._kind == "ema":
             painter.setPen(QPen(QColor(palette.text), 1.6))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -54,7 +61,7 @@ class LegendSwatch(QWidget):
             painter.drawRect(QRectF(0, y - 3, self.width(), 8))
             painter.setPen(QPen(QColor(palette.text_muted), 1, Qt.PenStyle.DashLine))
             painter.drawLine(QPointF(0, y - 4), QPointF(self.width(), y - 4))
-        elif self._kind == "envelope":
+        elif self._kind in ("envelope", "fixed"):
             painter.setPen(QPen(QColor(palette.accent), 2.5))
             painter.drawLine(QPointF(0, y), QPointF(self.width(), y))
         else:  # safety floor

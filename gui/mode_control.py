@@ -80,6 +80,7 @@ class ModeControl(QWidget):
 
         self.slider = QSlider(Qt.Orientation.Horizontal, self.slider_row_widget)
         self.slider.setRange(*self.config["slider_range"])
+        self.slider.setMinimumWidth(110)
         self.slider_label.setBuddy(self.slider)
         self.slider.setAccessibleName(tr(self.config["slider_label_key"]))
         slider_row.addWidget(self.slider, 1)
@@ -87,7 +88,9 @@ class ModeControl(QWidget):
         self.value_label = EditableLabel(unit=tr("percent_unit"), parent=self.slider_row_widget)
         self.value_label.setObjectName("valuePill")
         self.value_label.label.setObjectName("valuePill")
-        self.value_label.setMinimumWidth(48)
+        # 64 px fits "100 %" and keeps the pill tied to its 110 px slider
+        # instead of claiming the width of a full-size field.
+        self.value_label.setFixedWidth(64)
         self.value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.value_label.setCursor(Qt.CursorShape.PointingHandCursor)
         self.value_label.setAccessibleName(tr("editable_label_tooltip"))

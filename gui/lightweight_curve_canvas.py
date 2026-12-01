@@ -19,7 +19,7 @@ from config.settings import (
     MAX_TEMP_C, MIN_FAN_PERCENT, MAX_FAN_PERCENT,
     MIN_CURVE_POINTS, MIN_POINTS_FOR_INTERPOLATION, TEMP_READ_ERROR_VALUE,
     DEFAULT_MIN_DISPLAY_TEMP_C,
-    FAN_MODE_AUTO, FAN_MODE_BIOS, FAN_MODE_CUSTOM, FAN_MODE_UNKNOWN,
+    FAN_MODE_AUTO, FAN_MODE_CUSTOM, FAN_MODE_UNKNOWN,
 )
 from tools.localization import tr
 from core.state import AppState, ProfileState
@@ -82,7 +82,6 @@ class LightweightCurveCanvas(QWidget):
         # Corner panels: children of this widget, positioned inside the plot.
         self._corner_panels: Dict[str, QWidget] = {}
         self._panel_margin = 12
-        self._panels_enabled = True
         self._drag_dimmed = False
 
         # 缓存绘图对象
@@ -252,7 +251,7 @@ class LightweightCurveCanvas(QWidget):
         panel.setParent(self)
         self._corner_panels[corner] = panel
         self._panel_margin = margin
-        panel.setVisible(self._panels_enabled)
+        panel.setVisible(True)
         panel.installEventFilter(self)
         self._place_corner_panels()
 
@@ -275,12 +274,6 @@ class LightweightCurveCanvas(QWidget):
                 continue
             panel.raise_()
 
-    def set_corner_panels_enabled(self, enabled: bool) -> None:
-        """Header "Panels" toggle: hide both so a covered curve point is reachable."""
-        self._panels_enabled = enabled
-        for panel in self._corner_panels.values():
-            panel.setVisible(enabled)
-
     def eventFilter(self, watched, event) -> bool:
         # A panel resizes itself (the custom-speed row appears, the legend
         # wraps): follow it here instead of polling from the canvas.
@@ -293,6 +286,32 @@ class LightweightCurveCanvas(QWidget):
         """Panel footprints, kept free whether the panels show or not."""
         return [panel.geometry().adjusted(-4, -4, 4, 4)
                 for panel in self._corner_panels.values()]
+
+    def _annotation_rect(self, width: float, height: float, y: float) -> Optional[QRectF]:
+        """Where a plot annotation of `width` x `height` can be drawn near `y`.
+
+        Right edge first, then the left edge, then just right of the upper-left
+        panel (the chip column). A candidate is only good when it sits fully
+        inside the plot and clears every floating panel; `None` means the plot
+        has no free room and the text has to go.
+        """
+        plot = self._plot_area
+        if width <= 0 or height <= 0 or width > plot.width() - 16:
+            return None
+        top = max(plot.top() + 2, min(y - height / 2.0, plot.bottom() - height - 2))
+        candidates = [plot.right() - width - 8, plot.left() + 8]
+        top_left = self._corner_panels.get("top_left")
+        if top_left is not None:
+            candidates.append(top_left.geometry().right() + 8)
+        reserved = self._reserved_rects()
+        for left in candidates:
+            rect = QRectF(left, top, width, height)
+            if not plot.contains(rect):
+                continue
+            if any(rect.intersects(QRectF(area)) for area in reserved):
+                continue
+            return rect
+        return None
 
     def _clamp_outside_panels(self, pos: QPointF) -> QPointF:
         """Move a point out of a panel's footprint, to that rect's nearest edge."""
@@ -407,11 +426,16 @@ class LightweightCurveCanvas(QWidget):
             return
         font = QFont(self.font())
         font.setPointSize(9)
+        text = tr("canvas_ec_band_label")
+        width = QFontMetrics(font).horizontalAdvance(text) + 12
+        rect = self._annotation_rect(width, 14, top + 9)
+        if rect is None:
+            return
         painter.setFont(font)
         painter.setPen(self._alpha(palette.text_muted, 0.85))
-        painter.drawText(QRectF(band.left() + 8, top + 2, band.width() - 16, 14),
-                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
-                         tr("canvas_ec_band_label"))
+        painter.drawText(rect,
+                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         text)
 
     def _axis_temperatures(self) -> List[int]:
         min_temp = self._get_setting('min_display_temp_c', DEFAULT_MIN_DISPLAY_TEMP_C)
@@ -446,9 +470,9 @@ class LightweightCurveCanvas(QWidget):
         painter.restore()
 
         painter.setPen(label_color)
-        # 25 % steps: the lowest label then sits on the band edge instead of a
-        # 20 % tick that appears to annotate the 25 % dashed line.
-        for speed in range(MIN_FAN_PERCENT, MAX_FAN_PERCENT + 1, 25):
+        # 20 % steps keep every label on a 10 % gridline; a 25 % step put the
+        # lowest label on the band edge instead of on the grid it names.
+        for speed in range(MIN_FAN_PERCENT, MAX_FAN_PERCENT + 1, 20):
             p = self._data_to_widget_coords(min_temp, speed)
             painter.drawText(
                 QRectF(self._plot_area.left() - 46, p.y() - 10, 42, 20),
@@ -547,15 +571,14 @@ class LightweightCurveCanvas(QWidget):
         return bool(profile.get_value("split_fan_control", True))
 
     def _draw_mode_overlay(self, painter: QPainter):
-        """What the controller is really running: the mirrored envelope, the
-        custom fixed duty, or a scrim over curves firmware owns."""
+        """What the controller is really running: the mirrored envelope or the
+        custom fixed duty. BIOS/unknown draw no overlay - the curves stay
+        editable, and the hint under the plot says who owns the fans."""
         if self._mode == FAN_MODE_AUTO:
             if not self._split_active():
                 self._draw_envelope(painter)
         elif self._mode == FAN_MODE_CUSTOM:
             self._draw_fixed_duty_line(painter)
-        elif self._mode in (FAN_MODE_BIOS, FAN_MODE_UNKNOWN):
-            self._draw_mode_scrim(painter)
 
     def _draw_envelope(self, painter: QPainter):
         poly = self._cached_envelope_poly
@@ -572,19 +595,16 @@ class LightweightCurveCanvas(QWidget):
         font = self._chip_font()
         metrics = QFontMetrics(font)
         text = tr("canvas_envelope_label")
-        width = metrics.horizontalAdvance(text) + 10
-        y = poly.at(poly.count() - 1).y()
-        y = min(max(y - metrics.height() / 2.0 - 4,
-                    self._plot_area.top() + 10),
-                self._plot_area.bottom() - metrics.height() / 2.0 - 10)
-        rect = QRectF(self._plot_area.right() - width - 6, y - metrics.height() / 2.0,
-                      width, metrics.height())
+        rect = self._annotation_rect(metrics.horizontalAdvance(text) + 16,
+                                     metrics.height(), poly.at(poly.count() - 1).y())
+        if rect is None:
+            return
         painter.setFont(font)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(self._alpha(palette.surface, 0.85))
         painter.drawRoundedRect(rect.adjusted(-2, -1, 2, 1), 5, 5)
         painter.setPen(QColor(palette.accent))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
 
     def _draw_fixed_duty_line(self, painter: QPainter):
         """Custom mode's one slider drives both channels; draw the duty the
@@ -602,51 +622,19 @@ class LightweightCurveCanvas(QWidget):
         font = self._chip_font()
         metrics = QFontMetrics(font)
         text = tr("canvas_fixed_duty_label", speed=speed)
-        width = metrics.horizontalAdvance(text) + 8
-        box_y = y - metrics.height() - 2
-        if box_y - self._plot_area.top() < 14:
-            box_y = y + 2
-        rect = QRectF(self._plot_area.right() - width - 8, box_y,
-                      width, metrics.height())
+        rect = self._annotation_rect(metrics.horizontalAdvance(text) + 12,
+                                     metrics.height(), y)
+        if rect is None:
+            return
         painter.setFont(font)
         painter.setPen(QColor(palette.accent))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, text)
-
-    def _draw_mode_scrim(self, painter: QPainter):
-        palette = self.theme.palette()
-        painter.save()
-        painter.setClipPath(self._plot_clip_path())
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._alpha(palette.bg, 0.55))
-        painter.drawRect(self._plot_area)
-        painter.restore()
-
-        key = "canvas_bios_banner" if self._mode == FAN_MODE_BIOS else "canvas_unknown_banner"
-        text = tr(key)
-        font = QFont(self.font())
-        font.setPointSizeF(8.5)
-        metrics = QFontMetrics(font)
-        width = min(metrics.horizontalAdvance(text) + 32,
-                    self._plot_area.width() - 12)
-        text_rect = metrics.boundingRect(
-            QRect(0, 0, int(width) - 24, 1000),
-            int(Qt.TextFlag.TextWordWrap), text)
-        height = text_rect.height() + 12
-        rect = QRectF(self._plot_area.center().x() - width / 2.0,
-                      self._plot_area.center().y() - height / 2.0,
-                      width, height)
-        painter.setFont(font)
-        painter.setPen(QPen(QColor(palette.border), 1))
-        painter.setBrush(self._alpha(palette.surface, 0.95))
-        painter.drawRoundedRect(rect, 8, 8)
-        painter.setPen(QColor(palette.text))
-        painter.drawText(rect,
-                         int(Qt.AlignmentFlag.AlignCenter) | int(Qt.TextFlag.TextWordWrap),
-                         text)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
 
     # ------------------------------------------------------------- probe ----
     def _probe_text(self, temperature: float) -> Optional[str]:
-        if self._mode in (FAN_MODE_BIOS, FAN_MODE_UNKNOWN):
+        # BIOS still runs the curves the moment the user switches back to Auto,
+        # so the hover probe answers there too; only an unknown mode can't.
+        if self._mode == FAN_MODE_UNKNOWN:
             return None
         dash = "\u2014"
         cpu = self._get_target_speed_for_indicator(temperature, 'cpu')
@@ -1004,11 +992,10 @@ class LightweightCurveCanvas(QWidget):
             self._dragging_point_index = point_info[1]
             self._drag_before_data = [list(p) for p in self.get_curve_data(self.active_curve_type)]
             # The panels float over the plot: get them out of the way while a
-            # point they cover is being dragged.
-            if self._panels_enabled:
-                for panel in self._corner_panels.values():
-                    panel.hide()
-                self._drag_dimmed = True
+            # point they cover is being dragged, and restore them on release.
+            for panel in self._corner_panels.values():
+                panel.hide()
+            self._drag_dimmed = True
         elif event.button() == Qt.MouseButton.RightButton and point_info:
             self._show_point_menu(point_info, event.globalPosition().toPoint())
 
@@ -1067,7 +1054,8 @@ class LightweightCurveCanvas(QWidget):
             self._dragging_point_index = None
             if self._drag_dimmed:
                 self._drag_dimmed = False
-                self.set_corner_panels_enabled(self._panels_enabled)
+                for panel in self._corner_panels.values():
+                    panel.show()
             data = self.get_curve_data(self.active_curve_type)
             data.sort(key=lambda p: p[0])
             before, self._drag_before_data = self._drag_before_data, None

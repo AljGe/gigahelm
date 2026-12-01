@@ -76,6 +76,13 @@ class SettingsDialog(QDialog):
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(10)
 
+        # Every control writes through a manager the moment it changes; say so
+        # once instead of letting each section imply a Save step.
+        self.apply_hint = QLabel(self)
+        self.apply_hint.setObjectName("subtleLabel")
+        self.apply_hint.setWordWrap(True)
+        layout.addWidget(self.apply_hint)
+
         # -- appearance ----------------------------------------------------
         self.appearance_header = QLabel(self)
         self.language_label = self._row_label(QLabel(self))
@@ -113,8 +120,8 @@ class SettingsDialog(QDialog):
         behavior.setHorizontalSpacing(12)
         behavior.setVerticalSpacing(8)
         behavior.setColumnStretch(1, 1)
-        behavior.addWidget(self.start_on_boot_checkbox, 0, 0, 1, 2)
-        behavior.addWidget(self.notifications_checkbox, 1, 0, 1, 2)
+        behavior.addWidget(self.start_on_boot_checkbox, 0, 1)
+        behavior.addWidget(self.notifications_checkbox, 1, 1)
         behavior.addWidget(self.refresh_label, 2, 0)
         behavior.addWidget(self.refresh_combo, 2, 1)
         layout.addLayout(behavior)
@@ -290,6 +297,7 @@ class SettingsDialog(QDialog):
     # --------------------------------------------------------------- i18n ---
     def retranslate_ui(self) -> None:
         self.setWindowTitle(tr("settings_title"))
+        self.apply_hint.setText(tr("settings_apply_hint"))
         self.appearance_header.setText(tr("settings_section_appearance"))
         self.behavior_header.setText(tr("settings_section_behavior"))
         self.profiles_header.setText(tr("settings_section_profiles"))

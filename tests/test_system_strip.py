@@ -68,13 +68,24 @@ class SystemStripTests(unittest.TestCase):
     def test_health_line_reports_health_and_cycles(self):
         self.state.set_battery_health(94)
         self.state.set_battery_cycles(132)
-        self.assertEqual(self.strip.health_label.text(),
-                         tr("battery_display_format", health="94", cycles="132"))
+        health = tr("battery_health_format", health=f"94{tr('percent_unit')}")
+        self.assertEqual(
+            self.strip.health_label.text(),
+            f"{health} · {tr('battery_cycles_format', cycles=132)}")
 
     def test_health_line_marks_unknown_values(self):
         self.state.set_battery_health(-1)
         self.state.set_battery_cycles(-1)
-        self.assertIn(tr("value_not_available"), self.strip.health_label.text())
+        text = self.strip.health_label.text()
+        self.assertIn(tr("value_not_available"), text)
+        self.assertNotIn(f"{tr('value_not_available')}{tr('percent_unit')}", text)
+
+    def test_bar_tooltip_names_the_cap(self):
+        self._set(92, CHARGE_POLICY_CUSTOM, 80)
+        self.assertIn("80", self.strip.bar.toolTip())
+        self._set(55, CHARGE_POLICY_BIOS, 80)
+        self.assertNotIn(tr("battery_bar_tooltip_cap", limit=80),
+                         self.strip.bar.toolTip())
 
     def test_bios_profile_hides_the_cap_row(self):
         self._set(55, CHARGE_POLICY_BIOS, 80)
@@ -92,8 +103,8 @@ class SystemStripTests(unittest.TestCase):
         text = self.strip.drives_label.fullText()
         self.assertIn(tr("stat_ssd_caption"), text)
         self.assertIn(HEALTH_HEALTHY, text)
-        self.assertIn(f"3{tr('percent_unit')}", text)
-        self.assertIn(f"35{tr('celsius_unit')}", text)
+        self.assertIn(tr("drive_wear_format", value=f"3{tr('percent_unit')}"), text)
+        self.assertIn(tr("drive_temp_format", value=f"35{tr('celsius_unit')}"), text)
 
     def test_drives_line_names_the_worst_drive(self):
         self.strip.set_drives([

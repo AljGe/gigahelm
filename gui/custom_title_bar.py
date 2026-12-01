@@ -12,6 +12,7 @@ from .qt import (
 )
 from .app_icon import load_app_icon
 from .theme import ThemeManager
+from config.settings import APP_VERSION
 from core.state import AppState
 from tools.localization import tr
 
@@ -74,6 +75,10 @@ class CustomTitleBar(QWidget):
         self.title_label = QLabel(tr("window_title"), self)
         self.title_label.setObjectName("titleBarLabel")
 
+        # The version lives here instead of on a dedicated footer row.
+        self.version_label = QLabel(f"v{APP_VERSION}", self)
+        self.version_label.setObjectName("subtleLabel")
+
         self.status_label = QLabel("", self)
         self.status_label.setObjectName("statusLabel")
         self.status_label.setProperty("level", "info")
@@ -98,6 +103,7 @@ class CustomTitleBar(QWidget):
 
         layout.addWidget(self.icon_label)
         layout.addWidget(self.title_label)
+        layout.addWidget(self.version_label)
         layout.addStretch(1)
         layout.addWidget(self.status_label)
         layout.addStretch(1)

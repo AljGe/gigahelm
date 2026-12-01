@@ -41,7 +41,7 @@ Gigahelm is a lightweight yet powerful utility designed for Gigabyte laptops, of
 3.  **User Interface:**
     *   **Status cards:** A live row showing CPU/GPU temperature, fan duty (CPU channel, with the GPU channel in the detail line) and the battery charge (the applied charge cap is a tick on the level bar and the detail line), each with a level bar.
     *   **Fan control card:**
-        *   **BIOS:** Returns all fan control to the system's hardware/BIOS.
+        *   **BIOS:** Returns all fan control to the system's hardware/BIOS. Curve editing stays available — edits are saved and take over as soon as you switch to Auto.
         *   **Auto:** Automatically adjusts fan speeds based on the active temperature curves.
         *   **Custom:** Locks the fans to a fixed speed percentage set by the slider. The Custom speed row always shows the value saved in the active profile, and explains inline when the slider is inactive.
     *   **Battery care card:**
@@ -54,8 +54,8 @@ Gigahelm is a lightweight yet powerful utility designed for Gigabyte laptops, of
             *   **Right-Click / ⋯ button:** Open the actions menu — activate, save the current settings into that profile, or rename/delete it. The ⋯ button does the same for the active profile.
         *   **"+" Button:** Create a new profile based on the currently active one.
         *   **Reset:** Resets the currently selected fan curve (CPU or GPU) to its default points.
-        *   **Curve Canvas:** The interactive graph for editing fan curves. Drag points to adjust the temperature-to-fan-speed mapping (points keep a 1 °C distance from their neighbours and stay inside the plot edges, so overlapping points can no longer occur). Double-click empty space to add a point; right-click a point to delete it. The line above the plot spells these gestures out.
-        *   **Legend:** Below the plot — CPU curve (blue), GPU curve (green), EMA operating point (hollow ring), safety floor (red dashes). The hollow ring marks the EMA-smoothed temperature the controller actually acts on; the dotted crosshairs show the raw sensor reading; the live CPU/GPU chips sit above the plot.
+        *   **Curve Canvas:** The interactive graph for editing fan curves. Drag points to adjust the temperature-to-fan-speed mapping (points keep a 1 °C distance from their neighbours and stay inside the plot edges, so overlapping points can no longer occur). Double-click empty space to add a point; right-click a point to delete it. The hint under the plot spells these gestures out.
+        *   **Legend:** In the live readout panel, lower-right of the plot, and only for the glyphs in force: CPU curve (blue) and GPU curve (green) lines each end in their draggable control point, EMA operating point (hollow ring), safety floor (red dashes); mirrored Auto adds the envelope line and Custom replaces the curves with the fixed duty. The hollow ring marks the EMA-smoothed temperature the controller actually acts on; the dotted crosshairs show the raw sensor reading and the "EC min-spin 25%" caption names the band the EC rewrites to its minimum duty.
     *   **Settings (⚙ in the title bar, or the tray menu):** one dialog for language, theme (System / Dark / Light, chosen directly), Start on Boot, action notifications, display refresh (Fast / Normal / Relaxed / Power saver) and the power-source profile bindings.
     *   **Action notifications (Settings):** turns the profile/charge balloon confirmations on or off; fault and thermal alerts always show.
     *   **Display refresh (Settings):** sets how often the dashboard repaints temperatures and fan speeds (250 ms – 2 s).

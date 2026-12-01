@@ -193,6 +193,10 @@ class LiveReadout(QFrame):
     # ------------------------------------------------------------- legend ---
     def _legend_specs(self) -> Tuple[Tuple[str, str], ...]:
         """(kind, text key) in display order; overlays not in force are absent."""
+        if self.state.get_applied_fan_mode() == FAN_MODE_CUSTOM:
+            # One fixed duty drives both channels; the curves are a preview,
+            # so naming them besides the fixed line would be a lie.
+            return (("fixed", "legend_fixed_duty"), ("floor", "legend_safety_floor"))
         specs = list(_LEGEND_BASE)
         trace = self.state.get_fan_cycle_trace()
         if (self.state.get_applied_fan_mode() == FAN_MODE_AUTO

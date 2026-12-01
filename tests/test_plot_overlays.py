@@ -3,8 +3,7 @@
 
 The fan controls float in the plot's upper-left corner and the live readout in
 its lower-right. Both are children of the canvas, both stay inside the plot,
-and neither covers the other; the header "Panels" switch hides them so a
-curve point underneath stays reachable.
+and neither covers the other; a dragged point hides them until release.
 """
 import sys
 import tempfile
@@ -24,6 +23,8 @@ from core.profile_manager import ProfileManager  # noqa: E402
 from core.settings_manager import SettingsManager  # noqa: E402
 from gui.theme import ThemeManager  # noqa: E402
 from gui.dashboard import Dashboard  # noqa: E402
+from config.settings import FAN_MODE_AUTO, FAN_MODE_BIOS  # noqa: E402
+from tools.localization import tr  # noqa: E402
 
 
 def make_dashboard():
@@ -39,6 +40,7 @@ def make_dashboard():
 class OverlayLayoutTests(unittest.TestCase):
     def setUp(self):
         self.dashboard = make_dashboard()
+        self.state = self.dashboard.state
         self.card = self.dashboard.curve_card
         self.canvas = self.card.canvas
         self.dashboard.resize(1140, 700)
@@ -80,13 +82,25 @@ class OverlayLayoutTests(unittest.TestCase):
         self.assertTrue(self.card.readout.legend_host.isHidden())
         self.assertFalse(self.card.readout.cpu_row.isHidden())
 
-    def test_panels_switch_hides_both_panels(self):
-        self.card.panels_button.click()
-        self.assertTrue(self.card.controls_panel.isHidden())
-        self.assertTrue(self.card.readout.isHidden())
-        self.card.panels_button.click()
-        self.assertFalse(self.card.controls_panel.isHidden())
-        self.assertFalse(self.card.readout.isHidden())
+    def test_hint_follows_the_fan_mode(self):
+        self.state.set_applied_fan_mode(FAN_MODE_BIOS)
+        self.assertEqual(self.card.hint_label.text(), tr("canvas_bios_banner"))
+        self.state.set_applied_fan_mode(FAN_MODE_AUTO)
+        self.assertEqual(self.card.hint_label.text(), tr("canvas_hint"))
+
+    def test_annotation_rect_avoids_the_panels(self):
+        readout = QRectF(self.card.readout.geometry())
+        rect = self.canvas._annotation_rect(120, 16, readout.center().y())
+        self.assertIsNotNone(rect)
+        self.assertTrue(self.canvas.plot_rect().contains(rect), rect)
+        for area in self.canvas._reserved_rects():
+            self.assertFalse(rect.intersects(QRectF(area)), (rect, area))
+
+    def test_header_controls_share_one_height(self):
+        self.assertEqual(self.card.undo_curve_button.height(),
+                         self.card.curve_switch.height())
+        self.assertEqual(self.card.reset_curve_button.height(),
+                         self.card.curve_switch.height())
 
     def test_point_under_a_panel_is_clamped_out_of_it(self):
         controls = QRectF(self.card.controls_panel.geometry())
