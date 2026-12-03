@@ -44,6 +44,10 @@ class ProfileManager(QObject):
         # our own save would overwrite those edits with stale memory - skip
         # the save and adopt the file instead (policy: disk wins).
         self._loaded_config_hash: Optional[str] = None
+        # The EC's Dynamic Boost mode captured at startup is the value the
+        # per-profile switch restores; persist it whenever AppServices learns
+        # it (the manager owns config writes, not AppServices).
+        self.state.gpu_boost_firmware_mode_changed.connect(self.save_config)
 
     @staticmethod
     def _file_hash(path: str) -> Optional[str]:
@@ -74,6 +78,12 @@ class ProfileManager(QObject):
         self.state.set_notifications_enabled(config_data.get("notifications_enabled", True))
         self.state.set_profile_on_ac(config_data.get("profile_on_ac", ""))
         self.state.set_profile_on_battery(config_data.get("profile_on_battery", ""))
+        # Only the two boost-on modes are meaningful to restore; anything else
+        # (0 = boost off, 3 = dGPU ejector, junk) loads as unknown.
+        stored_mode = config_data.get("gpu_boost_firmware_mode", -1)
+        if isinstance(stored_mode, bool) or not isinstance(stored_mode, int) or stored_mode not in (1, 2):
+            stored_mode = -1
+        self.state.set_gpu_boost_firmware_mode(stored_mode)
         self.state.window_geometry = config_data.get("window_geometry")
 
         profiles_data = config_data.get("profiles", {})
@@ -108,6 +118,7 @@ class ProfileManager(QObject):
             "active_profile_name": self.state.get_active_profile_name(),
             "window_geometry": self.state.window_geometry,
             "gui_update_interval_ms": self.state.get_gui_update_interval_ms(),
+            "gpu_boost_firmware_mode": self.state.get_gpu_boost_firmware_mode(),
             "profile_order": self.state.profile_order, # Preserve the order
             "profiles": self.state.get_profiles_for_config()
         }

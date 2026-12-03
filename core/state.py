@@ -69,7 +69,7 @@ def _sanitize_profile_data(data: Dict[str, Any]) -> Dict[str, Any]:
             if len(points) >= MIN_CURVE_POINTS:
                 final[key] = points
         elif key in ("gpu_power_feedforward", "anti_beat_detune",
-                     "fan_load_assist", "fan_twin_wake"):
+                     "fan_load_assist", "fan_twin_wake", "gpu_boost_enabled"):
             if isinstance(value, bool):
                 final[key] = value
         else:
@@ -201,6 +201,13 @@ class AppState(QObject):
     controller_status_message_changed = Signal(str)
     # Global UI refresh cadence (ms); migrated out of per-profile storage.
     gui_update_interval_ms_changed = Signal(int)
+    # USB charge-while-asleep/off: -1 unknown, 0 off, 1 on.
+    usb_charge_sleep_changed = Signal(int)
+    usb_charge_hibernate_changed = Signal(int)
+    # GPU Dynamic Boost: whether the EC reports a usable boost mode, and the
+    # firmware mode captured at startup (1/2 = boost on, -1 unknown).
+    gpu_boost_supported_changed = Signal(bool)
+    gpu_boost_firmware_mode_changed = Signal(int)
 
     def __init__(self, path_manager: PathManager, parent: Optional[QObject] = None):
         super().__init__(parent)
@@ -249,6 +256,11 @@ class AppState(QObject):
         # Persistent global app setting (was a per-profile key before the
         # migration in ProfileManager.load_config).
         self._gui_update_interval_ms: int = 1000
+        # One-shot EC readbacks (never polled by the control cycle).
+        self._usb_charge_sleep: int = -1
+        self._usb_charge_hibernate: int = -1
+        self._gpu_boost_supported: bool = False
+        self._gpu_boost_firmware_mode: int = -1
 
     def _set_value(self, field_name: str, value: Any, signal: Any):
         if getattr(self, field_name) != value:
@@ -391,6 +403,22 @@ class AppState(QObject):
     def get_gui_update_interval_ms(self) -> int: return self._gui_update_interval_ms
     def set_gui_update_interval_ms(self, value: int): self._set_value('_gui_update_interval_ms', value, self.gui_update_interval_ms_changed)
     gui_update_interval_ms = Property(int, get_gui_update_interval_ms, set_gui_update_interval_ms, notify=gui_update_interval_ms_changed) # type: ignore
+
+    def get_usb_charge_sleep(self) -> int: return self._usb_charge_sleep
+    def set_usb_charge_sleep(self, value: int): self._set_value('_usb_charge_sleep', int(value), self.usb_charge_sleep_changed)
+    usb_charge_sleep = Property(int, get_usb_charge_sleep, set_usb_charge_sleep, notify=usb_charge_sleep_changed) # type: ignore
+
+    def get_usb_charge_hibernate(self) -> int: return self._usb_charge_hibernate
+    def set_usb_charge_hibernate(self, value: int): self._set_value('_usb_charge_hibernate', int(value), self.usb_charge_hibernate_changed)
+    usb_charge_hibernate = Property(int, get_usb_charge_hibernate, set_usb_charge_hibernate, notify=usb_charge_hibernate_changed) # type: ignore
+
+    def get_gpu_boost_supported(self) -> bool: return self._gpu_boost_supported
+    def set_gpu_boost_supported(self, value: bool): self._set_value('_gpu_boost_supported', bool(value), self.gpu_boost_supported_changed)
+    gpu_boost_supported = Property(bool, get_gpu_boost_supported, set_gpu_boost_supported, notify=gpu_boost_supported_changed) # type: ignore
+
+    def get_gpu_boost_firmware_mode(self) -> int: return self._gpu_boost_firmware_mode
+    def set_gpu_boost_firmware_mode(self, value: int): self._set_value('_gpu_boost_firmware_mode', int(value), self.gpu_boost_firmware_mode_changed)
+    gpu_boost_firmware_mode = Property(int, get_gpu_boost_firmware_mode, set_gpu_boost_firmware_mode, notify=gpu_boost_firmware_mode_changed) # type: ignore
 
     # --- 配置文件管理方法 ---
     def get_profile(self, name: str) -> Optional[ProfileState]:

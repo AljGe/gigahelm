@@ -21,6 +21,16 @@ _READ_METHODS = (
     "GetBatteryHealth", "getBattCyc", "getBattCyc1",
 )
 
+# Methods Gigahelm does not drive yet but that a bug report benefits from:
+# they reveal which EC features a model actually exposes and what shapes the
+# values have. Kept out of _READ_METHODS so the existing JSON keys stay put.
+_EXTRA_READ_METHODS = (
+    "GetThermalData", "GetFanHealth", "GetDynamicBoostStatus",
+    "GetNvPowerConfig", "GetNvThermalTarget", "GetEcValueBoostStatus",
+    "GetAIBoostStatus", "GetWhisperMode", "GetTurboMode",
+    "GetSleepUSBCharge", "GetHibernationUSBCharge",
+)
+
 
 def _collect_wmi(report: Dict[str, Any]):
     section: Dict[str, Any] = {"available": False}
@@ -45,6 +55,19 @@ def _collect_wmi(report: Dict[str, Any]):
                             section["readbacks"][name] = value[0] if isinstance(value, tuple) and value else value
                         except Exception as exc:
                             section["readbacks"][name] = f"ERROR: {exc!r}"
+                section["extra_readbacks"] = {}
+                for name in _EXTRA_READ_METHODS:
+                    if not hasattr(getter, name):
+                        continue
+                    try:
+                        value = getattr(getter, name)()
+                        if isinstance(value, tuple):
+                            # Single-value methods read as a scalar (matching
+                            # the readbacks above); multi-value ones as lists.
+                            value = value[0] if len(value) == 1 else list(value)
+                        section["extra_readbacks"][name] = value
+                    except Exception as exc:
+                        section["extra_readbacks"][name] = f"ERROR: {exc!r}"
             else:
                 section["get_methods"] = "GB_WMIACPI_Get not found"
             section["set_present"] = bool(set_objs)

@@ -8,7 +8,7 @@ import os
 import sys
 import threading
 import time
-from typing import Optional, List, Any, Callable, Dict
+from typing import Optional, List, Any, Callable, Dict, Tuple
 
 from gui.qt import QObject, Signal, Slot, QTimer
 
@@ -43,7 +43,8 @@ from config.settings import (
     DEFAULT_TARGET_HYSTERESIS_PERCENT, FAN_STALL_CYCLES, TEMP_SMOOTH_ALPHA,
     NVML_FF_IDLE_W, NVML_FF_K_C_PER_W,
     HOT_ALERT_TEMP_C, HOT_ALERT_RESET_C, HOT_ALERT_SUSTAINED_CYCLES,
-    LAST_MODE_FILENAME, HEARTBEAT_FILENAME, WMIInternalSignal
+    LAST_MODE_FILENAME, HEARTBEAT_FILENAME, WMIInternalSignal,
+    GET_DYNAMIC_BOOST_STATUS, SET_DYNAMIC_BOOST_STATUS,
 )
 
 # H4 keepalive: reassert the software-control EC flags at least this often (cycles).
@@ -194,6 +195,15 @@ class AppServices(QObject):
         # Sustained-hot balloon state (see _update_hot_alert).
         self._hot_alert_cycles = 0
         self._hot_alert_active = False
+        # USB charge-while-asleep/off: one-shot EC reads/writes, one request
+        # in flight at a time, latest user intent queued behind it.
+        self._usb_charge_in_flight = False
+        self._usb_charge_pending: Optional[Tuple[str, bool]] = None
+        # GPU Dynamic Boost: same one-shot discipline, plus the last target
+        # actually written so an unchanged profile never re-writes the EC.
+        self._gpu_boost_in_flight = False
+        self._gpu_boost_pending_sync = False
+        self._last_gpu_boost_target: Optional[int] = None
 
         self.state.set_controller_status_message(tr("initializing"))
         self._is_ui_visible: bool = False
@@ -276,6 +286,9 @@ class AppServices(QObject):
             # pre-first-cycle states also drop a stale/default poll gate.
             self.wmi_interface.set_nvml_poll_enabled(
                 bool(self._current_profile.get_value("gpu_power_feedforward", True)))
+            # Profile activation and appearance_changed both land here, so
+            # unchecking the boost box in the active profile applies at once.
+            self._sync_gpu_boost()
 
     def initialize_wmi(self) -> bool:
         if not self.wmi_interface.start():
@@ -284,6 +297,8 @@ class AppServices(QObject):
             self.state.set_controller_status_message(error_msg)
             return False
         self.state.set_controller_status_message("")
+        self.refresh_usb_charge_settings()
+        self.refresh_gpu_boost_state()
         return True
 
     # ----------------------------------------------------------- drive health ---
@@ -353,6 +368,17 @@ class AppServices(QObject):
                 # Leave last_mode as auto/custom: the external watchdog will
                 # retry once this process is gone.
                 print(f"Graceful exit: failed to set BIOS fan mode: {e}", file=sys.stderr)
+        # Restore the firmware's own Dynamic Boost mode if a profile turned it
+        # off. Runs even when the emergency latch skipped the fan handback.
+        stock = self.state.get_gpu_boost_firmware_mode()
+        if stock in (1, 2):
+            try:
+                if int(self.wmi_interface.execute_method(GET_DYNAMIC_BOOST_STATUS)) == 0:
+                    self.wmi_interface.execute_method(
+                        SET_DYNAMIC_BOOST_STATUS, Data=float(stock))
+            except Exception as error:
+                print(f"Graceful exit: failed to restore GPU boost mode: {error}",
+                      file=sys.stderr)
         if self.wmi_interface:
             self.wmi_interface.stop(join_timeout=2.0)
 
@@ -487,6 +513,8 @@ class AppServices(QObject):
         # The EC can drop its charge policy/threshold across sleep (or the
         # battery was pulled): verify and rewrite on drift.
         self._verify_charge_state()
+        # The EC may also have reset the Dynamic Boost mode across sleep.
+        self.refresh_gpu_boost_state()
 
     @Slot(bool)
     def on_power_source_changed(self, on_ac: bool):
@@ -748,6 +776,203 @@ class AppServices(QObject):
             return
         self._last_charge_write_ms = time.monotonic()
         self._schedule_charge_readback(threshold)
+
+    # ------------------------------------------------- USB charge (S3/S4) ---
+    def refresh_usb_charge_settings(self) -> None:
+        """One-shot EC read of both USB charge flags (never polled)."""
+        if self._is_shutting_down or self._usb_charge_in_flight:
+            return
+        if not self.wmi_interface.is_running:
+            return
+        self._usb_charge_in_flight = True
+        self.wmi_interface.submit_async(
+            "_get_usb_charge", on_done=self._on_usb_charge_state)
+
+    def _on_usb_charge_state(self, data: Any, exc: Optional[Exception]) -> None:
+        self._usb_charge_in_flight = False
+        if self._is_shutting_down:
+            return
+        if exc is not None or not isinstance(data, dict):
+            if exc is not None:
+                print(f"WMI operation failed reading USB charge state: {exc}",
+                      file=sys.stderr)
+            self.state.set_usb_charge_sleep(-1)
+            self.state.set_usb_charge_hibernate(-1)
+        else:
+            self.state.set_usb_charge_sleep(
+                self._usb_charge_flag(data.get("usb_charge_sleep")))
+            self.state.set_usb_charge_hibernate(
+                self._usb_charge_flag(data.get("usb_charge_hibernate")))
+        pending = self._usb_charge_pending
+        if pending is not None:
+            self._usb_charge_pending = None
+            self.set_usb_charge(*pending)
+
+    @staticmethod
+    def _usb_charge_flag(value: Any) -> int:
+        """EC flag as 0/1; anything else is unknown (-1), never a guess."""
+        try:
+            flag = int(value)
+        except (TypeError, ValueError):
+            return -1
+        return flag if flag in (0, 1) else -1
+
+    def set_usb_charge(self, kind: str, enabled: bool) -> None:
+        """Write one USB charge flag; the worker's read-back is the result."""
+        if kind not in ("sleep", "hibernate"):
+            return
+        if self._is_shutting_down:
+            return
+        if self._usb_charge_in_flight:
+            # Latest intent wins; the in-flight read-back drains first.
+            self._usb_charge_pending = (kind, bool(enabled))
+            return
+        self._usb_charge_in_flight = True
+        self.wmi_interface.submit_async(
+            WMIInternalSignal.APPLY_USB_CHARGE,
+            {"kind": kind, "enabled": bool(enabled)},
+            on_done=lambda readback, exc: self._on_usb_charge_applied(
+                kind, bool(enabled), readback, exc),
+        )
+
+    def _on_usb_charge_applied(self, kind: str, enabled: bool, readback: Any,
+                               exc: Optional[Exception]) -> None:
+        self._usb_charge_in_flight = False
+        if self._is_shutting_down:
+            return
+        if exc is not None:
+            print(f"WMI operation failed applying USB charge setting: {exc}",
+                  file=sys.stderr)
+            self.state.set_controller_status_message(tr("usb_charge_apply_failed"))
+            self.refresh_usb_charge_settings()
+        else:
+            self._on_usb_charge_state(readback, None)
+            key = "usb_charge_sleep" if kind == "sleep" else "usb_charge_hibernate"
+            actual = self._usb_charge_flag(
+                readback.get(key) if isinstance(readback, dict) else None)
+            if actual != (1 if enabled else 0):
+                self.state.set_controller_status_message(tr("usb_charge_apply_failed"))
+        pending = self._usb_charge_pending
+        if pending is not None:
+            self._usb_charge_pending = None
+            self.set_usb_charge(*pending)
+
+    # ------------------------------------------------- GPU Dynamic Boost ---
+    def refresh_gpu_boost_state(self) -> None:
+        """One-shot EC read of the Dynamic Boost mode (never polled)."""
+        if self._is_shutting_down or self._gpu_boost_in_flight:
+            return
+        if not self.wmi_interface.is_running:
+            return
+        self._gpu_boost_in_flight = True
+        self.wmi_interface.submit_async(
+            "_get_gpu_boost_mode", on_done=self._on_gpu_boost_state)
+
+    def _on_gpu_boost_state(self, mode: Any, exc: Optional[Exception]) -> None:
+        self._gpu_boost_in_flight = False
+        if self._is_shutting_down:
+            return
+        try:
+            current = int(mode)
+        except (TypeError, ValueError):
+            current = -1
+        if exc is not None or current not in (0, 1, 2, 3):
+            if exc is not None:
+                print(f"WMI operation failed reading GPU boost mode: {exc}",
+                      file=sys.stderr)
+            self.state.set_gpu_boost_supported(False)
+            self._finish_gpu_boost_op()
+            return
+        if current in (1, 2) and current != self.state.get_gpu_boost_firmware_mode():
+            # Capture the firmware's own on-mode; ProfileManager persists it.
+            # A stored 1/2 is never overwritten by 0/3/-1.
+            self.state.set_gpu_boost_firmware_mode(current)
+        supported = current in (1, 2) or (
+            current == 0 and self.state.get_gpu_boost_firmware_mode() in (1, 2))
+        self.state.set_gpu_boost_supported(supported)
+        if supported:
+            self._sync_gpu_boost(current_mode=current)
+        else:
+            self._finish_gpu_boost_op()
+
+    def _sync_gpu_boost(self, current_mode: Optional[int] = None) -> None:
+        """Drive the EC boost mode toward the active profile's switch."""
+        if self._is_shutting_down or not self.wmi_interface.is_running:
+            return
+        profile = self._current_profile
+        if not profile or not self.state.get_gpu_boost_supported():
+            return
+        stored = self.state.get_gpu_boost_firmware_mode()
+        if profile.get_value("gpu_boost_enabled", True):
+            if stored not in (1, 2):
+                return  # cannot know the on value: never write blind
+            target = stored
+        else:
+            target = 0
+        if current_mode is None and target == self._last_gpu_boost_target:
+            return
+        if self._gpu_boost_in_flight:
+            self._gpu_boost_pending_sync = True
+            return
+        if current_mode is None:
+            self._gpu_boost_in_flight = True
+            self.wmi_interface.submit_async(
+                "_get_gpu_boost_mode",
+                on_done=lambda mode, exc: self._on_gpu_boost_sync_read(mode, exc),
+            )
+            return
+        if current_mode == target:
+            self._last_gpu_boost_target = target
+            self._finish_gpu_boost_op()
+            return
+        self._gpu_boost_in_flight = True
+        self.wmi_interface.submit_async(
+            WMIInternalSignal.APPLY_GPU_BOOST,
+            {"mode": target},
+            on_done=lambda readback, exc: self._on_gpu_boost_applied(
+                target, readback, exc),
+        )
+
+    def _on_gpu_boost_sync_read(self, mode: Any, exc: Optional[Exception]) -> None:
+        self._gpu_boost_in_flight = False
+        if self._is_shutting_down:
+            return
+        if exc is not None:
+            print(f"WMI operation failed reading GPU boost mode: {exc}",
+                  file=sys.stderr)
+            self._finish_gpu_boost_op()
+            return
+        try:
+            current = int(mode)
+        except (TypeError, ValueError):
+            current = -1
+        if current not in (0, 1, 2, 3):
+            self._finish_gpu_boost_op()
+            return
+        self._sync_gpu_boost(current_mode=current)
+
+    def _on_gpu_boost_applied(self, target: int, readback: Any,
+                              exc: Optional[Exception]) -> None:
+        self._gpu_boost_in_flight = False
+        if self._is_shutting_down:
+            return
+        try:
+            actual = int(readback)
+        except (TypeError, ValueError):
+            actual = -1
+        if exc is not None or actual != target:
+            if exc is not None:
+                print(f"WMI operation failed applying GPU boost mode: {exc}",
+                      file=sys.stderr)
+            self.state.set_controller_status_message(tr("gpu_boost_apply_failed"))
+        else:
+            self._last_gpu_boost_target = target
+        self._finish_gpu_boost_op()
+
+    def _finish_gpu_boost_op(self) -> None:
+        if self._gpu_boost_pending_sync:
+            self._gpu_boost_pending_sync = False
+            self._sync_gpu_boost()
 
     def _smooth_control_temp(self, state: Optional[float], raw: float) -> float:
         """EMA for the control path only (alpha TEMP_SMOOTH_ALPHA).
@@ -1093,10 +1318,15 @@ class AppServices(QObject):
         if stalled_fans:
             if not self._fan_stall_reported:
                 self._fan_stall_reported = True
+                # Report the stalled channel's own duty: in split mode the
+                # two channels run different duties, and the old shared
+                # `percent` name does not exist in this scope at all.
+                stalled_duty = (cpu_percent if self._fan1_stall_cycles >= FAN_STALL_CYCLES
+                                else gpu_percent)
                 self._last_stall_message = tr(
                     "fan_stall_warning",
                     fans=", ".join(stalled_fans),
-                    duty=effective_percent(percent),
+                    duty=effective_percent(stalled_duty),
                 )
                 self.state.set_controller_status_message(self._last_stall_message)
         elif self._fan1_stall_cycles == 0 and self._fan2_stall_cycles == 0:
@@ -1145,6 +1375,13 @@ class AppServices(QObject):
         """Successful control cycle: the loop owns the EC until this mark
         goes stale (monotonic write is GIL-atomic for the guard thread)."""
         self._loop_alive_mono = time.monotonic()
+        # A transient EC stall (one 5 s timeout, a busy worker) used to latch
+        # the error banner until the next worker rebuild, so a single hiccup
+        # showed "WMI Error" for hours. A cycle that just completed is the
+        # proof the path recovered; only our own banner is cleared, never a
+        # stall/thermal/charge message.
+        if self.state.get_controller_status_message() == tr("wmi_error"):
+            self.state.set_controller_status_message("")
 
     def _loop_alive_age_s(self) -> Optional[float]:
         """Seconds since the last successful cycle, or None before the
@@ -1168,6 +1405,15 @@ class AppServices(QObject):
             pass
         if not self.wmi_interface.start(init_timeout=3.0):
             self.state.set_controller_status_message(tr("wmi_error"))
+            return
+        # The rebuild is done; drive the next cycle now instead of waiting for
+        # the 15 s recovery timer. Without this the EC sits at the last duty
+        # for up to 15 s after every watchdog rebuild (control_loop.log shows
+        # rebuilds on 11-20, 11-29, 11-30, 12-02, 12-03).
+        if self.state.get_applied_fan_mode() in (FAN_MODE_AUTO, FAN_MODE_CUSTOM):
+            if not self.controller_timer.isActive():
+                self.controller_timer.start()
+            self._perform_control_cycle()
 
     @Slot()
     def on_gui_tick(self):

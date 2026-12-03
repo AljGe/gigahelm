@@ -42,12 +42,16 @@ class SettingsDialog(QDialog):
         state: AppState,
         settings_manager: SettingsManager,
         theme: ThemeManager,
+        app_services,
         parent: Optional[QWidget] = None,
     ):
         super().__init__(parent)
         self.state = state
         self.settings_manager = settings_manager
         self.theme = theme
+        # Duck-typed: the dialog only needs the USB charge entry points, and
+        # importing AppServices here would drag the whole backend into the UI.
+        self.app_services = app_services
         self._binding_combos: Dict[str, QComboBox] = {}
 
         self.setModal(True)
@@ -57,6 +61,7 @@ class SettingsDialog(QDialog):
         self._build_ui()
         self._connect_signals()
         self.retranslate_ui()
+        self.app_services.refresh_usb_charge_settings()
 
     # ------------------------------------------------------------------ UI ---
     def _section(self, layout: QVBoxLayout, header: QLabel) -> None:
@@ -126,6 +131,24 @@ class SettingsDialog(QDialog):
         behavior.addWidget(self.refresh_combo, 2, 1)
         layout.addLayout(behavior)
 
+        # -- battery -------------------------------------------------------
+        self.battery_header = QLabel(self)
+        self.usb_charge_sleep_checkbox = QCheckBox(self)
+        self.usb_charge_hibernate_checkbox = QCheckBox(self)
+        self.usb_charge_hint = QLabel(self)
+        self.usb_charge_hint.setObjectName("groupHint")
+        self.usb_charge_hint.setWordWrap(True)
+
+        self._section(layout, self.battery_header)
+        battery = QGridLayout()
+        battery.setHorizontalSpacing(12)
+        battery.setVerticalSpacing(8)
+        battery.setColumnStretch(1, 1)
+        battery.addWidget(self.usb_charge_sleep_checkbox, 0, 1)
+        battery.addWidget(self.usb_charge_hibernate_checkbox, 1, 1)
+        layout.addLayout(battery)
+        layout.addWidget(self.usb_charge_hint)
+
         # -- power-source profiles ----------------------------------------
         self.profiles_header = QLabel(self)
         self.binding_hint = QLabel(self)
@@ -176,12 +199,19 @@ class SettingsDialog(QDialog):
             self.settings_manager.set_notifications_enabled)
         self.refresh_combo.activated.connect(self._on_refresh_selected)
 
+        self.usb_charge_sleep_checkbox.toggled.connect(
+            lambda checked: self.app_services.set_usb_charge("sleep", checked))
+        self.usb_charge_hibernate_checkbox.toggled.connect(
+            lambda checked: self.app_services.set_usb_charge("hibernate", checked))
+
         self.state.language_changed.connect(self._on_language_changed)
         self.state.theme_mode_changed.connect(self._refresh_theme)
         self.state.start_on_boot_changed.connect(self._refresh_start_on_boot)
         self.state.notifications_enabled_changed.connect(
             self._refresh_notifications)
         self.state.gui_update_interval_ms_changed.connect(self._refresh_interval)
+        self.state.usb_charge_sleep_changed.connect(self._refresh_usb_charge)
+        self.state.usb_charge_hibernate_changed.connect(self._refresh_usb_charge)
         self.state.profiles_list_changed.connect(self._refresh_binding_combos)
         self.theme.changed.connect(self._on_theme_changed)
 
@@ -253,6 +283,22 @@ class SettingsDialog(QDialog):
             self.refresh_combo.setCurrentIndex(index)
             self.refresh_combo.blockSignals(False)
 
+    def _refresh_usb_charge(self, *_args) -> None:
+        """Mirror the EC's read-back; -1 (unsupported) disables both boxes."""
+        sleep = self.state.get_usb_charge_sleep()
+        hibernate = self.state.get_usb_charge_hibernate()
+        for checkbox, value in ((self.usb_charge_sleep_checkbox, sleep),
+                                (self.usb_charge_hibernate_checkbox, hibernate)):
+            checkbox.blockSignals(True)
+            try:
+                checkbox.setChecked(value == 1)
+                checkbox.setEnabled(value in (0, 1))
+            finally:
+                checkbox.blockSignals(False)
+        unsupported = sleep == -1 and hibernate == -1
+        self.usb_charge_hint.setText(tr("usb_charge_unsupported") if unsupported else "")
+        self.usb_charge_hint.setVisible(unsupported)
+
     def _fill_profile_combo(self, combo: QComboBox, selected: str) -> None:
         combo.blockSignals(True)
         try:
@@ -300,6 +346,7 @@ class SettingsDialog(QDialog):
         self.apply_hint.setText(tr("settings_apply_hint"))
         self.appearance_header.setText(tr("settings_section_appearance"))
         self.behavior_header.setText(tr("settings_section_behavior"))
+        self.battery_header.setText(tr("settings_section_battery"))
         self.profiles_header.setText(tr("settings_section_profiles"))
         self.language_label.setText(tr("language_label"))
         self.theme_label.setText(tr("theme_label"))
@@ -309,6 +356,10 @@ class SettingsDialog(QDialog):
         self.notifications_checkbox.setText(tr("notifications_label"))
         self.notifications_checkbox.setToolTip(tr("notifications_tooltip"))
         self.refresh_combo.setToolTip(tr("display_refresh_tooltip"))
+        self.usb_charge_sleep_checkbox.setText(tr("usb_charge_sleep_label"))
+        self.usb_charge_sleep_checkbox.setToolTip(tr("usb_charge_sleep_tooltip"))
+        self.usb_charge_hibernate_checkbox.setText(tr("usb_charge_hibernate_label"))
+        self.usb_charge_hibernate_checkbox.setToolTip(tr("usb_charge_hibernate_tooltip"))
         self.binding_hint.setText(tr("power_source_hint"))
         self.ac_label.setText(tr("power_source_ac_label"))
         self.battery_label.setText(tr("power_source_battery_label"))
@@ -321,6 +372,7 @@ class SettingsDialog(QDialog):
         self._refresh_theme()
         self._refresh_start_on_boot(self.state.get_start_on_boot())
         self._refresh_notifications(self.state.get_notifications_enabled())
+        self._refresh_usb_charge()
         for attr, _label_key in _PROFILE_BINDINGS:
             self._fill_profile_combo(
                 self._binding_combos[attr], getattr(self.state, f"get_{attr}")())
