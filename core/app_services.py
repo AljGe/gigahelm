@@ -1093,10 +1093,15 @@ class AppServices(QObject):
         if stalled_fans:
             if not self._fan_stall_reported:
                 self._fan_stall_reported = True
+                # Report the stalled channel's own duty: in split mode the
+                # two channels run different duties, and the old shared
+                # `percent` name does not exist in this scope at all.
+                stalled_duty = (cpu_percent if self._fan1_stall_cycles >= FAN_STALL_CYCLES
+                                else gpu_percent)
                 self._last_stall_message = tr(
                     "fan_stall_warning",
                     fans=", ".join(stalled_fans),
-                    duty=effective_percent(percent),
+                    duty=effective_percent(stalled_duty),
                 )
                 self.state.set_controller_status_message(self._last_stall_message)
         elif self._fan1_stall_cycles == 0 and self._fan2_stall_cycles == 0:
@@ -1145,6 +1150,13 @@ class AppServices(QObject):
         """Successful control cycle: the loop owns the EC until this mark
         goes stale (monotonic write is GIL-atomic for the guard thread)."""
         self._loop_alive_mono = time.monotonic()
+        # A transient EC stall (one 5 s timeout, a busy worker) used to latch
+        # the error banner until the next worker rebuild, so a single hiccup
+        # showed "WMI Error" for hours. A cycle that just completed is the
+        # proof the path recovered; only our own banner is cleared, never a
+        # stall/thermal/charge message.
+        if self.state.get_controller_status_message() == tr("wmi_error"):
+            self.state.set_controller_status_message("")
 
     def _loop_alive_age_s(self) -> Optional[float]:
         """Seconds since the last successful cycle, or None before the
@@ -1168,6 +1180,15 @@ class AppServices(QObject):
             pass
         if not self.wmi_interface.start(init_timeout=3.0):
             self.state.set_controller_status_message(tr("wmi_error"))
+            return
+        # The rebuild is done; drive the next cycle now instead of waiting for
+        # the 15 s recovery timer. Without this the EC sits at the last duty
+        # for up to 15 s after every watchdog rebuild (control_loop.log shows
+        # rebuilds on 11-20, 11-29, 11-30, 12-02, 12-03).
+        if self.state.get_applied_fan_mode() in (FAN_MODE_AUTO, FAN_MODE_CUSTOM):
+            if not self.controller_timer.isActive():
+                self.controller_timer.start()
+            self._perform_control_cycle()
 
     @Slot()
     def on_gui_tick(self):
