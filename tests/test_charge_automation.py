@@ -71,6 +71,10 @@ class FakeWMI:
         elif signal == "_get_core_sensors":
             on_done({"cpu_temp": 62.0, "gpu_temp": -1.0, "gpu_asleep": True,
                      "fan1_rpm": 1200, "fan2_rpm": 1200}, None)
+        elif signal == "_get_gpu_boost_mode":
+            # No stored firmware mode: the boost feature reports unsupported
+            # and writes nothing, which is what these charge tests want.
+            on_done(0, None)
         else:
             raise AssertionError(f"unexpected signal {signal!r}")
         return True

@@ -87,6 +87,27 @@ if _EARLY_ARGS.intersection({"--gpu-battery", "--gpu-on"}):
         sys.exit(run_force_on())
     sys.exit(run_battery_mode())
 
+if "--diagnose" in _EARLY_ARGS:
+    # Hardware dump for bug reports. Needs elevation for the EC getters, and
+    # the relaunch must come from an interactive terminal (a non-interactive
+    # session shows no UAC prompt and the child dies silently).
+    from tools.system_utils import is_admin, run_as_admin
+    if os.name == "nt" and not is_admin():
+        # EXECUTABLE_PATH is the real binary behind a venv launcher (the base
+        # interpreter), which has no project packages; sys.executable keeps
+        # the venv so the elevated child can import wmi.
+        run_as_admin(EXECUTABLE_PATH if IS_FROZEN else sys.executable, BASE_DIR)
+        sys.exit(1)
+
+    from tools.diagnose import run_diagnose
+    try:
+        path = run_diagnose(BASE_DIR, is_admin())
+    except Exception as error:
+        print(f"Diagnose failed: {error!r}", file=sys.stderr)
+        sys.exit(1)
+    print(f"diagnose written: {path}")
+    sys.exit(0)
+
 if _EARLY_ARGS.intersection({"--revert-bios", "--emergency-fan"}):
     from tools.system_utils import is_admin, run_as_admin
     if os.name == "nt" and not is_admin():

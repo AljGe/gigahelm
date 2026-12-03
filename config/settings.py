@@ -77,6 +77,9 @@ DEFAULT_PROFILE_SETTINGS: Dict[str, Any] = {
     "anti_beat_detune": True,
     "fan_load_assist": True,
     "fan_twin_wake": True,
+    # Per-profile GPU Dynamic Boost switch. Shipped profiles allow boost; a
+    # config without the key receives True through the sanitizer.
+    "gpu_boost_enabled": True,
     "controller_update_interval_ms": DEFAULT_CONTROLLER_UPDATE_INTERVAL_MS,
     "min_display_temp_c": DEFAULT_MIN_DISPLAY_TEMP_C,
     "curve_point_picker_radius": DEFAULT_CURVE_POINT_PICKER_RADIUS,
@@ -198,6 +201,14 @@ GET_GPU_FAN_DUTY: str = "GetGPUFanDuty"
 GET_BATTERY_HEALTH: str = "GetBatteryHealth"
 GET_BATT_CYC: str = "getBattCyc"
 GET_BATT_CYC1: str = "getBattCyc1"
+# USB charge-while-asleep/off and GPU Dynamic Boost: one-shot EC reads/writes
+# (never part of the 1.5 s control cycle).
+GET_SLEEP_USB_CHARGE: str = "GetSleepUSBCharge"
+SET_SLEEP_USB_CHARGE: str = "SetSleepUSBCharge"
+GET_HIBERNATION_USB_CHARGE: str = "GetHibernationUSBCharge"
+SET_HIBERNATION_USB_CHARGE: str = "SetHibernationUSBCharge"
+GET_DYNAMIC_BOOST_STATUS: str = "GetDynamicBoostStatus"
+SET_DYNAMIC_BOOST_STATUS: str = "SetDynamicBoostStatus"
 
 # --- 内部信号 ---
 # 使用内部信号代替字符串，更健壮
@@ -208,6 +219,8 @@ class WMIInternalSignal:
     APPLY_FAN_CONTROL = object()
     APPLY_BIOS_CONTROL = object()
     APPLY_CHARGE_POLICY = object()
+    APPLY_USB_CHARGE = object()
+    APPLY_GPU_BOOST = object()
 
 TEMP_READ_ERROR_VALUE: float = -1.0
 RPM_READ_ERROR_VALUE: int = -1

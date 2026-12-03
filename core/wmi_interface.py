@@ -42,6 +42,9 @@ from config.settings import (
     GET_FIXED_FAN_STATUS, GET_AUTO_FAN_STATUS, GET_STEP_FAN_STATUS,
     GET_FIXED_FAN_SPEED, GET_CPU_FAN_DUTY, GET_GPU_FAN_DUTY,
     GET_BATTERY_HEALTH, GET_BATT_CYC, GET_BATT_CYC1,
+    GET_SLEEP_USB_CHARGE, SET_SLEEP_USB_CHARGE,
+    GET_HIBERNATION_USB_CHARGE, SET_HIBERNATION_USB_CHARGE,
+    GET_DYNAMIC_BOOST_STATUS, SET_DYNAMIC_BOOST_STATUS,
     SET_CUSTOM_FAN_STATUS, SET_SUPER_QUIET, SET_AUTO_FAN_STATUS,
     SET_STEP_FAN_STATUS, SET_CUSTOM_FAN_SPEED, SET_GPU_FAN_DUTY,
     SET_CHARGE_POLICY, SET_CHARGE_STOP,
@@ -268,6 +271,15 @@ class WMIWorker(threading.Thread):
             return self._get_temperatures()
         if method_or_signal == "_get_core_sensors":
             return self._get_core_sensors()
+        if method_or_signal == "_get_usb_charge":
+            return self._get_usb_charge()
+        if method_or_signal is WMIInternalSignal.APPLY_USB_CHARGE:
+            return self._apply_usb_charge(str(params.get("kind", "sleep")),
+                                          bool(params.get("enabled", False)))
+        if method_or_signal == "_get_gpu_boost_mode":
+            return self._get_gpu_boost_mode()
+        if method_or_signal is WMIInternalSignal.APPLY_GPU_BOOST:
+            return self._apply_gpu_boost_mode(int(params.get("mode", 0)))
         if isinstance(method_or_signal, str):
             method_name = method_or_signal
             target_obj = self._wmi_set_obj if method_name.startswith("Set") else self._wmi_get_obj
@@ -510,6 +522,31 @@ class WMIWorker(threading.Thread):
             "charge_policy": self._read_optional_int(GET_CHARGE_POLICY),
             "charge_threshold": self._read_optional_int(GET_CHARGE_STOP),
         }
+
+    def _get_usb_charge(self) -> Dict[str, Any]:
+        """USB charge-while-asleep/off readback (-1 = unsupported/unreadable)."""
+        return {
+            "usb_charge_sleep": self._read_optional_int(GET_SLEEP_USB_CHARGE),
+            "usb_charge_hibernate": self._read_optional_int(GET_HIBERNATION_USB_CHARGE),
+        }
+
+    def _apply_usb_charge(self, kind: str, enabled: bool) -> Dict[str, Any]:
+        """Write one USB charge flag, then read both back in the same worker
+        call: the read-back is the result, so the UI never shows a guess."""
+        method = SET_SLEEP_USB_CHARGE if kind == "sleep" else SET_HIBERNATION_USB_CHARGE
+        self._execute_wmi_method(self._wmi_set_obj, method,
+                                 Data=1.0 if enabled else 0.0)
+        return self._get_usb_charge()
+
+    def _get_gpu_boost_mode(self) -> int:
+        """EC Dynamic Boost mode: 0 off, 1/2 boost on, 3 dGPU ejector, -1 unknown."""
+        return self._read_optional_int(GET_DYNAMIC_BOOST_STATUS)
+
+    def _apply_gpu_boost_mode(self, mode: int) -> int:
+        """Write the boost mode, then return the EC's read-back."""
+        self._execute_wmi_method(self._wmi_set_obj, SET_DYNAMIC_BOOST_STATUS,
+                                 Data=float(mode))
+        return self._read_optional_int(GET_DYNAMIC_BOOST_STATUS)
 
     def _get_all_sensors(self) -> Dict[str, Any]:
         try:

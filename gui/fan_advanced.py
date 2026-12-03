@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""FanAdvancedOptions: the five per-profile fan checkboxes.
+"""FanAdvancedOptions: the six per-profile fan/power checkboxes.
 
-Split fan control, GPU power feed-forward, anti-beat detune, load assist and
-twin wake used to sit at the bottom of the fan control card. They are tuning
-options, not part of the everyday flow, so they live in a header popover.
+Split fan control, GPU power feed-forward, anti-beat detune, load assist,
+twin wake and GPU Dynamic Boost used to sit at the bottom of the fan control
+card. They are tuning options, not part of the everyday flow, so they live in
+a header popover.
 
 Pure view over `ProfileManager`: reads the active profile, writes through
 `set_profile_value`, and re-gates itself from the applied mode.
@@ -25,11 +26,12 @@ _BOXES: Tuple[Tuple[str, str, str], ...] = (
     ("anti_beat_detune", "detune_checkbox_label", "detune_checkbox_tooltip"),
     ("fan_load_assist", "assist_checkbox_label", "assist_checkbox_tooltip"),
     ("fan_twin_wake", "twin_wake_checkbox_label", "twin_wake_checkbox_tooltip"),
+    ("gpu_boost_enabled", "gpu_boost_checkbox_label", "gpu_boost_checkbox_tooltip"),
 )
 
 
 class FanAdvancedOptions(QWidget):
-    """The five fan-shaping toggles plus the inline reason they are disabled."""
+    """The six per-profile toggles plus the inline reason they are disabled."""
 
     def __init__(self, state: AppState, profile_manager: ProfileManager,
                  parent: Optional[QWidget] = None):
@@ -56,12 +58,14 @@ class FanAdvancedOptions(QWidget):
         self.detune_checkbox = QCheckBox(tr("detune_checkbox_label"), self)
         self.assist_checkbox = QCheckBox(tr("assist_checkbox_label"), self)
         self.twin_wake_checkbox = QCheckBox(tr("twin_wake_checkbox_label"), self)
+        self.gpu_boost_checkbox = QCheckBox(tr("gpu_boost_checkbox_label"), self)
         boxes: Dict[str, QCheckBox] = {
             "split_fan_control": self.split_checkbox,
             "gpu_power_feedforward": self.ff_checkbox,
             "anti_beat_detune": self.detune_checkbox,
             "fan_load_assist": self.assist_checkbox,
             "fan_twin_wake": self.twin_wake_checkbox,
+            "gpu_boost_enabled": self.gpu_boost_checkbox,
         }
         self._boxes: Tuple[Tuple[QCheckBox, str], ...] = tuple(
             (boxes[attribute], attribute) for attribute, _l, _t in _BOXES)
@@ -72,6 +76,7 @@ class FanAdvancedOptions(QWidget):
             "anti_beat_detune": self._on_detune_toggled,
             "fan_load_assist": self._on_assist_toggled,
             "fan_twin_wake": self._on_twin_wake_toggled,
+            "gpu_boost_enabled": self._on_gpu_boost_toggled,
         }
         for attribute, _label_key, tooltip_key in _BOXES:
             box = boxes[attribute]
@@ -83,6 +88,7 @@ class FanAdvancedOptions(QWidget):
 
         self.state.is_fan_control_panel_enabled_changed.connect(self._apply_enablement)
         self.state.applied_fan_mode_changed.connect(self._apply_enablement)
+        self.state.gpu_boost_supported_changed.connect(self._apply_enablement)
         self._refresh()
         self._apply_enablement()
 
@@ -108,6 +114,10 @@ class FanAdvancedOptions(QWidget):
     @Slot(bool)
     def _on_twin_wake_toggled(self, checked: bool) -> None:
         self.profile_manager.set_profile_value("fan_twin_wake", checked)
+
+    @Slot(bool)
+    def _on_gpu_boost_toggled(self, checked: bool) -> None:
+        self.profile_manager.set_profile_value("gpu_boost_enabled", checked)
 
     # ------------------------------------------------------------ display ---
     def _refresh(self) -> None:
@@ -147,6 +157,12 @@ class FanAdvancedOptions(QWidget):
             self._set_enabled(checkbox, shaping_enabled,
                               tr("shaping_disabled_not_split"))
 
+        # GPU Dynamic Boost is independent of fan mode and split control: it
+        # is an EC power setting, gated only on the EC reporting a mode.
+        self._set_enabled(self.gpu_boost_checkbox,
+                          self.state.get_gpu_boost_supported(),
+                          tr("gpu_boost_unsupported"))
+
         # Inline reason instead of a tooltip-only one.
         if not auto:
             hint = tr("advanced_hint_auto_only")
@@ -165,4 +181,5 @@ class FanAdvancedOptions(QWidget):
         self.detune_checkbox.setText(tr("detune_checkbox_label"))
         self.assist_checkbox.setText(tr("assist_checkbox_label"))
         self.twin_wake_checkbox.setText(tr("twin_wake_checkbox_label"))
+        self.gpu_boost_checkbox.setText(tr("gpu_boost_checkbox_label"))
         self._apply_enablement()

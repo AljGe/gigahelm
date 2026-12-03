@@ -181,7 +181,7 @@ class MainWindow(QMainWindow):
     def _open_settings(self):
         """One modal surface for every global preference."""
         dialog = SettingsDialog(
-            self.state, self.settings_manager, self.theme, self)
+            self.state, self.settings_manager, self.theme, self.app_services, self)
         dialog.exec()
         dialog.deleteLater()
 

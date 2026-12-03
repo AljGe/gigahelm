@@ -23,12 +23,27 @@ from gui.fan_advanced import FanAdvancedOptions  # noqa: E402
 from gui.SettingsDialog import SettingsDialog  # noqa: E402
 from gui.theme import ThemeManager  # noqa: E402
 from config.settings import FAN_MODE_AUTO, FAN_MODE_BIOS, FAN_MODE_CUSTOM  # noqa: E402
+from tools.localization import tr  # noqa: E402
 
 
 def _fresh_state(tmp):
     paths = PathManager(tmp.name, sys.executable, __file__)
     state = AppState(paths)
     return paths, state, ProfileManager(state)
+
+
+class FakeAppServices:
+    """SettingsDialog only needs the USB charge entry points."""
+
+    def __init__(self):
+        self.refresh_calls = 0
+        self.writes = []
+
+    def refresh_usb_charge_settings(self):
+        self.refresh_calls += 1
+
+    def set_usb_charge(self, kind, enabled):
+        self.writes.append((kind, bool(enabled)))
 
 
 class SettingsSurfaceTests(unittest.TestCase):
@@ -172,6 +187,50 @@ class SplitCheckboxTests(unittest.TestCase):
         self.assertTrue(self.panel.split_checkbox.isEnabled())
 
 
+class UsbChargeSectionTests(unittest.TestCase):
+    """The Battery section mirrors the EC read-back and writes through
+    AppServices; -1 (unsupported) disables both boxes with a reason."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="gigahelm-usb-")
+        self.addCleanup(self.tmp.cleanup)
+        self.paths, self.state, self.manager = _fresh_state(self.tmp)
+        self.manager.load_config()
+        self.settings = SettingsManager(self.state, self.manager)
+        self.services = FakeAppServices()
+        self.dialog = SettingsDialog(
+            self.state, self.settings, ThemeManager(self.state, self.settings),
+            self.services)
+
+    def test_readback_drives_checkboxes(self):
+        self.state.set_usb_charge_sleep(1)
+        self.state.set_usb_charge_hibernate(0)
+        self.assertTrue(self.dialog.usb_charge_sleep_checkbox.isChecked())
+        self.assertFalse(self.dialog.usb_charge_hibernate_checkbox.isChecked())
+        self.assertTrue(self.dialog.usb_charge_sleep_checkbox.isEnabled())
+        self.assertTrue(self.dialog.usb_charge_hibernate_checkbox.isEnabled())
+        self.assertFalse(self.dialog.usb_charge_hint.isVisible())
+
+    def test_unsupported_disables_both_and_shows_hint(self):
+        self.state.set_usb_charge_sleep(-1)
+        self.state.set_usb_charge_hibernate(-1)
+        self.assertFalse(self.dialog.usb_charge_sleep_checkbox.isEnabled())
+        self.assertFalse(self.dialog.usb_charge_hibernate_checkbox.isEnabled())
+        self.assertEqual(self.dialog.usb_charge_hint.text(),
+                         tr("usb_charge_unsupported"))
+
+    def test_toggle_writes_through_app_services(self):
+        self.state.set_usb_charge_sleep(1)
+        self.state.set_usb_charge_hibernate(0)
+        self.dialog.usb_charge_sleep_checkbox.setChecked(False)
+        self.dialog.usb_charge_hibernate_checkbox.setChecked(True)
+        self.assertEqual(self.services.writes,
+                         [("sleep", False), ("hibernate", True)])
+
+    def test_construction_requests_a_refresh(self):
+        self.assertEqual(self.services.refresh_calls, 1)
+
+
 class StartOnBootFeedbackTests(unittest.TestCase):
     """A failed schtasks mutation used to only print to stderr and leave the
     checkbox showing a task that does not exist."""
@@ -183,7 +242,8 @@ class StartOnBootFeedbackTests(unittest.TestCase):
         self.manager.load_config()
         self.settings = SettingsManager(self.state, self.manager)
         self.dialog = SettingsDialog(
-            self.state, self.settings, ThemeManager(self.state, self.settings))
+            self.state, self.settings, ThemeManager(self.state, self.settings),
+            FakeAppServices())
         # Show the switch on without spawning a real schtasks call.
         self.dialog.start_on_boot_checkbox.blockSignals(True)
         self.dialog.start_on_boot_checkbox.setChecked(True)
