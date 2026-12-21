@@ -36,6 +36,9 @@ LATCH_PSTATES = ("P0", "P3")
 #: noise band. The client lists are authoritative; keep the field for logging.
 DEFAULT_COOLDOWN_S = 120.0
 KEEPER_TASK_NAME = "GpuKeeper"
+#: schtasks.exe is a console-subsystem child of this windowed (GUI-subsystem)
+#: process: without CREATE_NO_WINDOW every spawn flashes a conhost window.
+_CREATE_NO_WINDOW: int = 0x08000000
 
 LogFn = Callable[[str], None]
 ReaderFn = Callable[[], Optional[Mapping[str, Any]]]
@@ -133,7 +136,8 @@ def keeper_task_state(task_name: str = KEEPER_TASK_NAME) -> str:
     """'enabled' | 'disabled' | 'missing' - from schtasks, no elevation needed."""
     try:
         result = subprocess.run(["schtasks", "/query", "/tn", task_name, "/xml"],
-                                capture_output=True, timeout=10)
+                                capture_output=True, timeout=10,
+                                creationflags=_CREATE_NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return "missing"
     if result.returncode != 0:
@@ -149,7 +153,8 @@ def keeper_task_state(task_name: str = KEEPER_TASK_NAME) -> str:
 def start_keeper_task(task_name: str = KEEPER_TASK_NAME) -> bool:
     try:
         result = subprocess.run(["schtasks", "/run", "/tn", task_name],
-                                capture_output=True, timeout=15)
+                                capture_output=True, timeout=15,
+                                creationflags=_CREATE_NO_WINDOW)
         return result.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
